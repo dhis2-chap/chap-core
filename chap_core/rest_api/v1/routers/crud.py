@@ -16,25 +16,32 @@ alias_generator=to_camel and FastAPI's response_model_by_alias defaults to True.
 """
 
 import dataclasses
+import hashlib
 import json
 import logging
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Path, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Path, Query, Request, UploadFile
 from pandas.api.types import is_numeric_dtype
+from pydantic import ValidationError as PydanticValidationError
 from redis.exceptions import RedisError
 from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.responses import StreamingResponse
+from starlette.types import Message
 
 import chap_core.rest_api.db_worker_functions as wf
 from chap_core.api_types import BacktestParams, FeatureCollectionModel
 from chap_core.assessment.evaluation import Evaluation
 from chap_core.assessment.metrics import compare_aggregated_metrics, compute_all_detailed_metrics
 from chap_core.assessment.weather_providers import resolve_weather_provider
+from chap_core.auth.permissions import Permission
 from chap_core.data import DataSet as InMemoryDataSet
 from chap_core.database.alert_tables import Alert, AlertApproval, AlertPolicyRead, AlertRead
 from chap_core.database.database import SessionWrapper
@@ -44,6 +51,7 @@ from chap_core.database.dataset_tables import (
     DataSetCreateInfo,
     DataSetInfo,
     DataSetWithObservations,
+    DataSource,
 )
 from chap_core.database.model_spec_tables import ModelSpecRead
 from chap_core.database.model_templates_and_config_tables import (
@@ -71,7 +79,15 @@ from chap_core.database.tables import (
 )
 from chap_core.datatypes import HealthPopulationData, create_tsdataclass
 from chap_core.exceptions import BaselineTemplateConflict, ModelTemplateRevisionConflict
+from chap_core.file_io.dataset_files import (
+    MAX_FILE_BYTES,
+    MAX_UPLOAD_BYTES,
+    DatasetFileError,
+    read_locations,
+    read_observations,
+)
 from chap_core.geometry import Polygons
+from chap_core.rest_api.authorization import ensure, require
 from chap_core.rest_api.baseline_runs import request_baselines_after_response
 from chap_core.rest_api.celery_tasks import (
     JOB_METADATA_KW,
@@ -92,7 +108,9 @@ from chap_core.services import (
     alert_service,
     prediction_monitoring_service,
     prediction_setup_service,
+    selection_bias_service,
 )
+from chap_core.services.selection_bias_service import SelectionBias
 from chap_core.spatio_temporal_data.converters import observations_to_dataset
 
 from ...data_models import (
@@ -107,10 +125,13 @@ from ...data_models import (
     ConfiguredModelInfoRead,
     DataBaseResponse,
     DatasetCreate,
+    DatasetMakeRequest,
+    ImportSummaryResponse,
     JobResponse,
     ModelConfigurationCreate,
     ModelTemplateFromService,
     ModelTemplateRead,
+    ObservationColumns,
     PredictionParams,
     PredictionSetupCreate,
     PredictionSetupUpdate,
@@ -123,7 +144,7 @@ from ...leaderboard_models import (
     ReferenceModelResult,
     list_metric_info,
 )
-from .analytics import validate_full_dataset
+from .analytics import import_dataset, validate_full_dataset
 from .dependencies import (
     check_masked_ranges_match,
     get_job_request,
@@ -317,6 +338,7 @@ worker: CeleryPool[Any] = CeleryPool()
 
 @router.get(
     "/backtests",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=list[BacktestRead],
     tags=["Backtests"],
     summary="Browse stored evaluation runs",
@@ -355,6 +377,7 @@ def _backtest_read_loads():
 
 @router.get(
     "/backtest-specifications",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=list[BacktestSpecificationSummary],
     tags=["Backtests"],
     summary="List the evaluation setups backtests have run under",
@@ -400,6 +423,7 @@ def get_backtest_specifications(
 
 @router.get(
     "/backtest-specifications/{specificationId}",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=BacktestSpecificationRead,
     tags=["Backtests"],
     summary="Fetch a specification with every backtest under it",
@@ -469,6 +493,65 @@ def get_backtest_specification(
         default_baseline_model=settings.default_baseline_model,
         **_specification_params(specification),
     )
+
+
+@router.get(
+    "/backtest-specifications/{specificationId}/selection-bias",
+    dependencies=[require(Permission.READ_BACKTESTS)],
+    response_model=SelectionBias,
+    tags=["Backtests"],
+    summary="Estimate how much picking the best model on a specification flatters it",
+)
+def get_backtest_specification_selection_bias(
+    specification_id: Annotated[int, Path(alias="specificationId")],
+    metric: Annotated[
+        str,
+        Query(description="Id of a mean-aggregated metric with a comparison operator, e.g. 'crps_log1p'."),
+    ] = "crps_log1p",
+    baseline: Annotated[
+        str | None,
+        Query(description="Name of the baseline model to compare with. Defaults to the installation's default."),
+    ] = None,
+    horizon_distance: Annotated[
+        int | None,
+        Query(
+            alias="horizonDistance",
+            ge=1,
+            description="Score only this horizon distance. By default every horizon distance is scored, as on "
+            "the leaderboard.",
+        ),
+    ] = None,
+    session: Session = Depends(get_session),
+):
+    """Estimate the selection bias of the model with the best comparison with the baseline over all split points.
+
+    Runs a bootstrap over the specification's own split points, after BBC-CV (Tsamardinos,
+    Greasidou and Borboudakis 2018). No model is run again and nothing is fitted. Each draw takes
+    split points with replacement, in blocks of ``blockSize`` consecutive ones, and picks its best
+    model. On the split points the draw left out, that pick is compared with the final model, the
+    one picked on all split points. The gap (final model's value minus the pick's value) is zero
+    when the draw picks the final model, and the estimated bias is the mean gap over the draws. A
+    model that wins every draw has no selection bias. ``nDrawsPicked`` of each candidate says how
+    often the draws pick it.
+
+    Candidates are the newest backtest of each model on the leaderboard, scored on the
+    forecasts all of them and the baseline made, at every horizon distance unless
+    ``horizonDistance`` picks one. With several horizon distances, a left-out split point is only
+    scored when it is more than ``gapSplits`` (largest minus smallest horizon distance) splits from
+    every drawn one, so the two share no target period. That takes more split points: 20 with
+    three horizon distances and 9 with two, against 4 with one.
+
+    The estimate of one specification is rough, and it is too low when models do well or badly
+    together for longer stretches than a block. 404 if the specification is unknown, 422 if the
+    metric or baseline is unknown or unsuitable, the baseline has not run, there are fewer than
+    two models, or fewer than half of the draws leave out a split point to score.
+    """
+    try:
+        return selection_bias_service.get_selection_bias(session, specification_id, metric, baseline, horizon_distance)
+    except selection_bias_service.SpecificationNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except selection_bias_service.SelectionBiasError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
 
 
 def _baseline_results(session: Session, specification_id: int) -> list[ReferenceModelResult]:
@@ -547,6 +630,7 @@ def _specification_params(specification: BacktestSpecification) -> dict[str, Any
 
 @router.get(
     "/backtests/{backtestId}/full",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=Backtest,
     tags=["Backtests"],
     summary="Fetch a backtest with every forecast inline",
@@ -566,12 +650,14 @@ def get_backtest(backtest_id: Annotated[int, Path(alias="backtestId")], session:
 
 @router.get(
     "/backtests/{backtestId}/info",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=BacktestRead,
     tags=["Backtests"],
     summary="View one backtest's metadata",
 )
 @router.get(
     "/backtests/{backtestId}",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=BacktestRead,
     tags=["Backtests"],
     summary="View one backtest's metadata (alias of /info)",
@@ -601,6 +687,7 @@ def get_backtest_info(backtest_id: Annotated[int, Path(alias="backtestId")], ses
 
 @router.get(
     "/metric/csv",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     tags=["Metrics"],
     summary="Export backtest metrics for offline analysis",
 )
@@ -634,6 +721,7 @@ def get_metrics_csv(
 
 @router.delete(
     "/backtests/{backtestId}",
+    dependencies=[require(Permission.DELETE_BACKTESTS)],
     tags=["Backtests"],
     summary="Remove an evaluation run",
 )
@@ -653,6 +741,7 @@ def delete_backtest(backtest_id: Annotated[int, Path(alias="backtestId")], sessi
 
 @router.patch(
     "/backtests/{backtestId}",
+    dependencies=[require(Permission.WRITE_BACKTESTS)],
     response_model=BacktestRead,
     tags=["Backtests"],
     summary="Edit a backtest's editable fields",
@@ -695,6 +784,7 @@ def update_backtest(
 
 @router.delete(
     "/backtests",
+    dependencies=[require(Permission.DELETE_BACKTESTS)],
     tags=["Backtests"],
     summary="Bulk-remove several evaluation runs",
 )
@@ -745,6 +835,7 @@ def delete_backtest_batch(ids: Annotated[str, Query(alias="ids")], session: Sess
 
 @router.get(
     "/predictions",
+    dependencies=[require(Permission.READ_PREDICTIONS)],
     response_model=list[PredictionInfo],
     tags=["Predictions"],
     summary="Browse stored forecasts",
@@ -767,6 +858,7 @@ def get_predictions(session: Session = Depends(get_session)):
 
 @router.get(
     "/predictions/{predictionId}",
+    dependencies=[require(Permission.READ_PREDICTIONS)],
     response_model=PredictionInfo,
     tags=["Predictions"],
     summary="View one forecast's metadata",
@@ -785,6 +877,7 @@ def get_prediction(prediction_id: Annotated[int, Path(alias="predictionId")], se
 
 @router.delete(
     "/predictions/{predictionId}",
+    dependencies=[require(Permission.DELETE_PREDICTIONS)],
     tags=["Predictions"],
     summary="Remove a forecast",
 )
@@ -817,6 +910,7 @@ def delete_prediction(
 
 @router.get(
     "/datasets",
+    dependencies=[require(Permission.READ_DATASETS)],
     response_model=list[DataSetInfo],
     tags=["Datasets"],
     summary="Browse imported datasets",
@@ -829,6 +923,7 @@ def get_datasets(session: Session = Depends(get_session)):
 
 @router.get(
     "/datasets/{datasetId}",
+    dependencies=[require(Permission.EXPORT_DATASETS)],
     response_model=DataSetWithObservations,
     tags=["Datasets"],
     summary="Inspect a dataset's observations",
@@ -852,6 +947,7 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
 
 @router.post(
     "/datasets",
+    dependencies=[require(Permission.WRITE_DATASETS)],
     tags=["Datasets"],
     summary="Import a health-only dataset",
 )
@@ -893,8 +989,134 @@ def create_dataset(
     return JobResponse(id=job.id)
 
 
+DATASET_FILE_PARTS: Final = ("observations", "locations")
+
+
+@router.post(
+    "/datasets/files",
+    dependencies=[require(Permission.WRITE_DATASETS)],
+    response_model=ImportSummaryResponse,
+    tags=["Datasets"],
+    summary="Import a dataset from Parquet files",
+)
+async def create_dataset_from_files(
+    request: Request,
+    dry_run: bool = Query(
+        False, description="If True, only run validation and do not import the dataset", alias="dryRun"
+    ),
+    worker_settings=Depends(get_settings),
+) -> ImportSummaryResponse:
+    """Import a dataset from two uploaded files: ``observations`` (Parquet) and ``locations`` (GeoParquet or GeoJSON).
+
+    Send them as a multipart form with exactly those two file parts. The observations file has a
+    ``location`` and a ``time_period`` column and one numeric column per feature. The locations
+    file has one row (or feature) per location, keyed by ``location``.
+
+    Dataset settings come from the observations file's ``chap.*`` Parquet metadata: the name,
+    target column (default ``disease_cases``), masked ranges, and a DHIS2 data element per column.
+    Without a name, the file name is used. Validation, the rejection summary, ``dryRun`` and the
+    queued import work as in ``POST /v1/analytics/make-dataset``.
+    """
+    uploads = await _read_dataset_file_parts(request)
+    return await run_in_threadpool(_import_dataset_files, uploads, dry_run, worker_settings)
+
+
+async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, bytes]]:
+    """Read the observations and locations file parts by name.
+
+    A DHIS2 route forwards each file twice (DHIS2-22596, in 2.40.10+, 2.41.7+, 2.42.3+ and 2.43):
+    first as a form field without a filename, then as the file. The field copies are allowed up to
+    the file size limit and dropped, so uploads work through a route until DHIS2 is fixed.
+
+    Starlette limits only text fields; file parts are spooled to disk whatever their size. So the
+    body is counted as it arrives and the upload stops with 413 once it passes ``MAX_UPLOAD_BYTES``,
+    also when a DHIS2 route sends it chunked, without a Content-Length.
+    """
+    too_large = HTTPException(status_code=413, detail=f"The upload is larger than {MAX_UPLOAD_BYTES} bytes")
+    if int(request.headers.get("content-length") or 0) > MAX_UPLOAD_BYTES:
+        raise too_large
+    received = 0
+
+    async def counted_receive() -> Message:
+        nonlocal received
+        message = await request.receive()
+        received += len(message.get("body", b""))
+        if received > MAX_UPLOAD_BYTES:
+            raise too_large
+        return message
+
+    form = await Request(request.scope, counted_receive).form(
+        max_files=2 * len(DATASET_FILE_PARTS),
+        max_fields=2 * len(DATASET_FILE_PARTS),
+        max_part_size=MAX_FILE_BYTES,
+    )
+    try:
+        unknown = sorted({name for name, _ in form.multi_items()} - set(DATASET_FILE_PARTS))
+        if unknown:
+            raise HTTPException(
+                status_code=422, detail=f"Unknown form parts: {', '.join(unknown)}. Send observations and locations."
+            )
+        uploads = {}
+        for name in DATASET_FILE_PARTS:
+            files = [value for value in form.getlist(name) if isinstance(value, StarletteUploadFile)]
+            if len(files) != 1:
+                raise HTTPException(status_code=422, detail=f"Send one {name} file as a file part")
+            if files[0].size is not None and files[0].size > MAX_FILE_BYTES:
+                raise HTTPException(status_code=413, detail=f"{name} is larger than {MAX_FILE_BYTES} bytes")
+            uploads[name] = (files[0].filename or name, await files[0].read())
+        return uploads
+    finally:
+        await form.close()
+
+
+def _import_dataset_files(
+    uploads: dict[str, tuple[str, bytes]], dry_run: bool, worker_settings
+) -> ImportSummaryResponse:
+    """Read both files, turn them into a make-dataset request, and import it the same way."""
+    observations_name = uploads["observations"][0]
+    files = {
+        name: {"filename": filename, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        for name, (filename, data) in uploads.items()
+    }
+    try:
+        frame, metadata = read_observations(uploads["observations"][1])
+        geojson = read_locations(uploads["locations"][1])
+    except DatasetFileError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    # The raw bytes are no longer needed; free them before the values become Python lists.
+    uploads.clear()
+    features = [name for name in frame.columns if name not in ("location", "time_period")]
+    try:
+        make_request = DatasetMakeRequest(
+            name=metadata.dataset.name or PurePosixPath(observations_name).stem,
+            target_column=metadata.dataset.target_column,
+            masked_ranges=metadata.dataset.masked_ranges,
+            data_sources=[
+                DataSource(covariate=name, data_element_id=info.dhis2_data_element)
+                for name, info in metadata.columns.items()
+                if info.dhis2_data_element
+            ],
+            geojson=geojson,
+            provided_data_columns=ObservationColumns(
+                org_unit=frame["location"].tolist(),
+                period=frame["time_period"].tolist(),
+                values={
+                    name: frame[name].astype(object).where(frame[name].notna(), None).tolist() for name in features
+                },
+            ),
+        )
+    except PydanticValidationError as e:
+        raise HTTPException(status_code=422, detail=json.loads(e.json(include_url=False))) from e
+    # The job keeps its request for 7 days; keep a description of the files, never their contents.
+    original_request = files | {
+        "metadata": {"dataset": metadata.dataset.model_dump(mode="json"), "columns": sorted(metadata.columns)}
+    }
+    return import_dataset(make_request, original_request, dry_run, worker_settings)
+
+
 @router.post(
     "/datasets/csvFile",
+    dependencies=[require(Permission.WRITE_DATASETS)],
     tags=["Datasets"],
     summary="Import a dataset from a CSV + geojson upload",
 )
@@ -933,6 +1155,7 @@ def create_dataset_csv(
 
 @router.get(
     "/datasets/{datasetId}/df",
+    dependencies=[require(Permission.EXPORT_DATASETS)],
     tags=["Datasets"],
     summary="Read a dataset as tabular JSON rows",
 )
@@ -961,6 +1184,7 @@ def get_dataset_df(dataset_id: Annotated[int, Path(alias="datasetId")], session:
 
 @router.get(
     "/datasets/{datasetId}/csv",
+    dependencies=[require(Permission.EXPORT_DATASETS)],
     tags=["Datasets"],
     summary="Export a dataset as a CSV download",
 )
@@ -986,6 +1210,7 @@ def get_dataset_csv(dataset_id: Annotated[int, Path(alias="datasetId")], session
 
 @router.delete(
     "/datasets/{datasetId}",
+    dependencies=[require(Permission.DELETE_DATASETS)],
     tags=["Datasets"],
     summary="Remove an imported dataset",
 )
@@ -1011,6 +1236,7 @@ def delete_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session:
 
 @router.get(
     "/model-templates",
+    dependencies=[require(Permission.READ_MODELS)],
     response_model=list[ModelTemplateRead],
     tags=["Models"],
     summary="Browse available model templates",
@@ -1040,6 +1266,7 @@ def list_model_templates(session: Session = Depends(get_session)):
 
 @router.post(
     "/model-templates/from-service",
+    dependencies=[require(Permission.WRITE_MODELS)],
     response_model=ModelTemplateRead,
     tags=["Models"],
     summary="Store a model template from a registered CHAPKit service",
@@ -1079,6 +1306,7 @@ def add_model_template_from_service(
 
 @router.delete(
     "/model-templates/{modelTemplateId}",
+    dependencies=[require(Permission.DELETE_MODELS)],
     tags=["Models"],
     summary="Retire a model template",
 )
@@ -1107,6 +1335,7 @@ def delete_model_template(
 
 @router.get(
     "/configured-models",
+    dependencies=[require(Permission.READ_MODELS)],
     response_model=list[ModelSpecRead],
     tags=["Models"],
     summary="Browse configured (ready-to-run) models",
@@ -1138,6 +1367,7 @@ def list_configured_models(
 
 @router.get(
     "/configured-models/{configuredModelId}",
+    dependencies=[require(Permission.READ_MODELS)],
     response_model=ConfiguredModelInfoRead,
     tags=["Models"],
     summary="View one configured model with its template",
@@ -1163,6 +1393,7 @@ def get_configured_model_info(
 
 @router.post(
     "/configured-models",
+    dependencies=[require(Permission.WRITE_MODELS)],
     response_model=ConfiguredModelDB,
     tags=["Models"],
     summary="Configure a template into a runnable model",
@@ -1176,7 +1407,9 @@ def add_configured_model(
     Use this when an operator has filled out the configuration form for a template
     (lags, precision, extra covariates, ...) and wants to save it. The new row
     inherits whether the template originated from a CHAPKit service. Returns 404 if
-    the template id is unknown.
+    the template id is unknown, and 422 if the option values do not match the template's
+    options or set ``prediction_periods`` or ``additional_continuous_covariates``, which
+    Chap sets itself.
     """
     session_wrapper = SessionWrapper(session=session)
     model_template_id = model_configuration.model_template_id
@@ -1186,20 +1419,24 @@ def add_configured_model(
     if template is None:
         raise HTTPException(status_code=404, detail="Model template not found")
     uses_chapkit = template.uses_chapkit
-    db_id = session_wrapper.add_configured_model(
-        model_template_id,
-        ModelConfiguration(
-            user_option_values=model_configuration.user_option_values,
-            additional_continuous_covariates=model_configuration.additional_continuous_covariates,
-        ),
-        configuration_name,
-        uses_chapkit=uses_chapkit,
-    )
+    try:
+        db_id = session_wrapper.add_configured_model(
+            model_template_id,
+            ModelConfiguration(
+                user_option_values=model_configuration.user_option_values,
+                additional_continuous_covariates=model_configuration.additional_continuous_covariates,
+            ),
+            configuration_name,
+            uses_chapkit=uses_chapkit,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     return session.get(ConfiguredModelDB, db_id)
 
 
 @router.delete(
     "/configured-models/{configuredModelId}",
+    dependencies=[require(Permission.DELETE_MODELS)],
     tags=["Models"],
     summary="Retire a configured model",
 )
@@ -1227,6 +1464,7 @@ def delete_configured_model(
 
 @router.post(
     "/alerts",
+    dependencies=[require(Permission.WRITE_ALERTS)],
     response_model=AlertIdsResponse,
     tags=["Alerts"],
     summary="Record alerts raised against a policy",
@@ -1255,6 +1493,7 @@ def create_alerts(request: AlertsCreate, session: Session = Depends(get_session)
 
 @router.get(
     "/alerts",
+    dependencies=[require(Permission.READ_ALERTS)],
     response_model=list[AlertRead],
     tags=["Alerts"],
     summary="Browse alerts, or pull the review queue",
@@ -1283,6 +1522,7 @@ def list_alerts(
 
 @router.get(
     "/alerts/{alertId}",
+    dependencies=[require(Permission.READ_ALERTS)],
     response_model=AlertRead,
     tags=["Alerts"],
     summary="View one alert",
@@ -1301,6 +1541,7 @@ def get_alert(
 
 @router.delete(
     "/alerts/{alertId}",
+    dependencies=[require(Permission.DELETE_ALERTS)],
     tags=["Alerts"],
     summary="Remove an alert",
 )
@@ -1325,6 +1566,7 @@ def delete_alert(
 
 @router.post(
     "/alerts/$approve",
+    dependencies=[require(Permission.APPROVE_ALERTS)],
     response_model=list[AlertRead],
     tags=["Alerts"],
     summary="Clear a set of alerts for release, or decline them",
@@ -1334,8 +1576,8 @@ def approve_alerts(request: AlertApprovalRequest, session: Session = Depends(get
     """Move a set of alerts through the release gate in one go.
 
     Reviewers work through a queue and decide on several alerts at a time, so the whole
-    set is applied atomically — if any id is unknown, nothing is written and you get a
-    404. `approved` clears them for dissemination; `declined` records a deliberate
+    set is applied atomically — if any id is unknown, nothing is written and you get
+    a 404. `approved` clears them for dissemination; `declined` records a deliberate
     decision not to release, so they do not come back around for re-triage.
 
     This gate is about dissemination, not epidemiology: it says a human cleared the
@@ -1359,6 +1601,7 @@ def approve_alerts(request: AlertApprovalRequest, session: Session = Depends(get
 
 @router.post(
     "/alert-policies",
+    dependencies=[require(Permission.WRITE_ALERTS)],
     response_model=DataBaseResponse,
     tags=["Alert Policies"],
     summary="Define the tiers at which forecasts raise alerts",
@@ -1390,6 +1633,7 @@ def create_alert_policy(request: AlertPolicyCreate, session: Session = Depends(g
 
 @router.get(
     "/alert-policies",
+    dependencies=[require(Permission.READ_ALERTS)],
     response_model=list[AlertPolicyRead],
     tags=["Alert Policies"],
     summary="Browse saved alert policies",
@@ -1402,6 +1646,7 @@ def list_alert_policies(session: Session = Depends(get_session)):
 
 @router.get(
     "/alert-policies/{alertPolicyId}",
+    dependencies=[require(Permission.READ_ALERTS)],
     response_model=AlertPolicyRead,
     tags=["Alert Policies"],
     summary="View one alert policy and its levels",
@@ -1424,6 +1669,7 @@ def get_alert_policy(
 
 @router.patch(
     "/alert-policies/{alertPolicyId}",
+    dependencies=[require(Permission.WRITE_ALERTS)],
     response_model=AlertPolicyRead,
     tags=["Alert Policies"],
     summary="Update a policy's output codes and response actions",
@@ -1458,6 +1704,7 @@ def update_alert_policy_codes(
 
 @router.delete(
     "/alert-policies/{alertPolicyId}",
+    dependencies=[require(Permission.DELETE_ALERTS)],
     tags=["Alert Policies"],
     summary="Remove an alert policy",
 )
@@ -1485,11 +1732,14 @@ def delete_alert_policy(
 
 @router.post(
     "/prediction-setups",
+    dependencies=[require(Permission.WRITE_PREDICTION_SETUPS)],
     response_model=DataBaseResponse,
     tags=["Prediction Setups"],
     summary="Promote a backtest into a reusable prediction config",
 )
-def create_prediction_setup(request: PredictionSetupCreate, session: Session = Depends(get_session)):
+def create_prediction_setup(
+    request: PredictionSetupCreate, http_request: Request, session: Session = Depends(get_session)
+):
     """Save a backtest as a prediction setup — a named configuration you can rerun on fresh data, either ad-hoc via ``/run`` or on a cron schedule.
 
     Use this after evaluating a model on historical data and deciding it's good enough
@@ -1497,6 +1747,8 @@ def create_prediction_setup(request: PredictionSetupCreate, session: Session = D
     backtest is missing, 409 if it already has a setup, 422 if the cron expression or
     quantile targets are malformed.
     """
+    if request.alert_policy_id is not None:
+        ensure(http_request, Permission.WRITE_ALERTS, "attaches an alert policy")
     try:
         setup = prediction_setup_service.create_prediction_setup(
             session,
@@ -1522,6 +1774,7 @@ def create_prediction_setup(request: PredictionSetupCreate, session: Session = D
 
 @router.get(
     "/prediction-setups",
+    dependencies=[require(Permission.READ_PREDICTION_SETUPS)],
     response_model=list[PredictionSetupRead],
     tags=["Prediction Setups"],
     summary="Browse saved prediction setups",
@@ -1538,6 +1791,7 @@ def list_prediction_setups(session: Session = Depends(get_session)):
 
 @router.get(
     "/prediction-setups/{predictionSetupId}",
+    dependencies=[require(Permission.READ_PREDICTION_SETUPS)],
     response_model=PredictionSetupReadWithPredictions,
     tags=["Prediction Setups"],
     summary="View a prediction setup with its forecast history",
@@ -1558,6 +1812,7 @@ def get_prediction_setup(
 
 @router.get(
     "/prediction-setups/{predictionSetupId}/monitoring",
+    dependencies=[require(Permission.READ_PREDICTION_SETUPS)],
     response_model=PredictionSetupMonitoring,
     tags=["Prediction Setups"],
     summary="Compare a prediction setup's live and backtest performance with a baseline model",
@@ -1601,6 +1856,7 @@ def get_prediction_setup_monitoring(
 
 @router.patch(
     "/prediction-setups/{predictionSetupId}",
+    dependencies=[require(Permission.WRITE_PREDICTION_SETUPS)],
     response_model=PredictionSetupRead,
     tags=["Prediction Setups"],
     summary="Tweak a prediction setup's schedule or targets",
@@ -1608,6 +1864,7 @@ def get_prediction_setup_monitoring(
 def update_prediction_setup(
     prediction_setup_id: Annotated[int, Path(alias="predictionSetupId")],
     request: PredictionSetupUpdate,
+    http_request: Request,
     session: Session = Depends(get_session),
 ):
     """Adjust a setup without recreating it — pause or resume the schedule, change the cron expression, swap quantile targets, rename it.
@@ -1616,6 +1873,8 @@ def update_prediction_setup(
     the id is unknown, 422 if the new values are malformed.
     """
     update_data = request.model_dump(exclude_unset=True, by_alias=False)
+    if "alert_policy_id" in update_data:
+        ensure(http_request, Permission.WRITE_ALERTS, "changes the alert policy")
     try:
         return prediction_setup_service.update_prediction_setup(session, prediction_setup_id, update_data)
     except prediction_setup_service.PredictionSetupNotFoundError as e:
@@ -1659,6 +1918,7 @@ def _cancel_jobs_for_prediction_setup(prediction_setup_id: int) -> None:
 
 @router.delete(
     "/prediction-setups/{predictionSetupId}",
+    dependencies=[require(Permission.DELETE_PREDICTION_SETUPS)],
     tags=["Prediction Setups"],
     summary="Retire a prediction setup",
 )
@@ -1693,6 +1953,7 @@ def _setup_horizon(setup: PredictionSetup) -> int:
 
 @router.post(
     "/prediction-setups/{predictionSetupId}/run",
+    dependencies=[require(Permission.RUN_PREDICTIONS)],
     response_model=JobResponse,
     tags=["Prediction Setups"],
     summary="Run a prediction setup against fresh observations",
@@ -1700,6 +1961,7 @@ def _setup_horizon(setup: PredictionSetup) -> int:
 def run_prediction_setup(
     prediction_setup_id: Annotated[int, Path(alias="predictionSetupId")],
     request: RunPredictionSetupRequest,
+    http_request: Request,
     original_request: dict = Depends(get_job_request),
     session: Session = Depends(get_session),
     worker_settings=Depends(get_settings),
@@ -1717,6 +1979,7 @@ def run_prediction_setup(
     Without ``nPeriods``, they also use the backtest's horizon, kept within the range the
     model supports.
     """
+    ensure(http_request, Permission.WRITE_DATASETS, "stores the observations as a dataset")
     try:
         setup = prediction_setup_service.get_prediction_setup(session, prediction_setup_id)
     except prediction_setup_service.PredictionSetupNotFoundError as e:

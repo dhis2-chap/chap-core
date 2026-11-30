@@ -356,3 +356,68 @@ def test_the_leaderboard_leaves_out_backtests_of_archived_models(override_sessio
     # On request, and in the backtest listing, they are still shown.
     assert archived <= {b["id"] for b in _leaderboard(specification_id, includeArchivedModels=True)["backtests"]}
     assert archived <= {b["id"] for b in client.get("/v1/crud/backtests").json()}
+
+
+def test_selection_bias_of_an_unknown_specification_is_404(override_session):
+    assert client.get("/v1/crud/backtest-specifications/999999/selection-bias").status_code == 404
+
+
+def test_selection_bias_needs_the_baseline_and_enough_split_points(
+    override_session, p_seeded_engine, specification_id, baseline_worker
+):
+    url = f"/v1/crud/backtest-specifications/{specification_id}/selection-bias"
+    response = client.get(url, params={"baseline": "persistence"})
+    assert response.status_code == 422
+    assert "has not run" in response.json()["detail"]
+
+    with SessionWrapper(p_seeded_engine) as session:
+        request_baselines(session, specification_id)
+    _run_queued(p_seeded_engine, baseline_worker)
+    response = client.get(url, params={"baseline": "persistence"})
+    assert response.status_code == 422
+    # 3 horizon distances: a left-out split point is only scored when it is more than 2 splits from every drawn one.
+    assert "Too few split points" in response.json()["detail"]
+    assert "more than 2 splits from every drawn one" in response.json()["detail"]
+    response = client.get(url, params={"baseline": "persistence", "horizonDistance": 1})
+    assert response.status_code == 422
+    assert "Too few split points" in response.json()["detail"]
+
+
+def test_selection_bias_runs_on_every_split_point(override_session, p_seeded_engine, baseline_worker):
+    with SessionWrapper(p_seeded_engine) as session:
+        dataset_id = session.session.exec(select(DataSet.id)).first()
+        backtest_id = run_backtest(
+            BacktestCreate(name="model", dataset_id=dataset_id, model_id="naive_model"),
+            session=session,
+            n_periods=3,
+            n_splits=4,
+            stride=1,
+        )
+        specification_id = session.session.get(Backtest, backtest_id).specification_id
+        request_baselines(session, specification_id)
+    _run_queued(p_seeded_engine, baseline_worker)
+    # A second candidate: the global median baseline's backtest, as an ordinary model.
+    with SessionWrapper(p_seeded_engine) as session:
+        template = session.get_configured_model_by_id_or_name("global_median").model_template
+        template.role = None
+        session.session.commit()
+
+    url = f"/v1/crud/backtest-specifications/{specification_id}/selection-bias"
+    # By default all 3 horizon distances are scored, and a left-out split point must be more than 2 splits
+    # from every drawn one: the split points are too few.
+    response = client.get(url, params={"baseline": "persistence", "metric": "mae"})
+    assert response.status_code == 422
+    assert "Too few split points" in response.json()["detail"]
+
+    response = client.get(url, params={"baseline": "persistence", "metric": "mae", "horizonDistance": 1})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["horizonDistances"] == [1]
+    assert data["gapSplits"] == 0
+    assert len(data["splitPeriods"]) == 4
+    assert {c["modelName"] for c in data["candidates"]} == {"naive_model", "global_median"}
+    assert data["selectedBacktestId"] == data["candidates"][0]["backtestId"]
+    assert data["estimatedValue"] == pytest.approx(data["validationValue"] - data["estimatedBias"])
+    assert data["blockSize"] == 3
+    assert 0 < data["nDrawsScored"] <= data["nDraws"]
+    assert sum(c["nDrawsPicked"] for c in data["candidates"]) == data["nDrawsScored"]

@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import Field as PydanticField
 from pydantic import ValidationError as PydanticValidationError
@@ -32,6 +32,7 @@ from chap_core.assessment.outbreak_metrics import (
 from chap_core.assessment.thresholds import list_threshold_strategies
 from chap_core.assessment.thresholds.params import ThresholdParams
 from chap_core.assessment.weather_providers import list_weather_providers
+from chap_core.auth.permissions import Permission
 from chap_core.database.base_tables import DBModel
 from chap_core.database.database import SessionWrapper
 from chap_core.database.dataset_manager import DataSetManager, period_type_of
@@ -51,6 +52,7 @@ from chap_core.database.tables import (
 from chap_core.datatypes import create_tsdataclass
 from chap_core.exceptions import InvalidDateError
 from chap_core.i18n import gettext
+from chap_core.rest_api.authorization import ensure, require
 from chap_core.services import threshold_service
 from chap_core.services.dataset_validation import RESERVED_FIELDS
 from chap_core.spatio_temporal_data.converters import observations_to_dataset
@@ -72,6 +74,7 @@ from ...data_models import (
     MakeBacktestsRequest,
     MakeBacktestsResponse,
     MakeBacktestWithDataRequest,
+    MakeHpoBacktestRequest,
     MakePredictionRequest,
     ObservationColumns,
     PredictionParams,
@@ -99,6 +102,7 @@ worker: CeleryPool[Any] = CeleryPool()
 
 @router.post(
     "/make-dataset",
+    dependencies=[require(Permission.WRITE_DATASETS)],
     response_model=ImportSummaryResponse,
     tags=["Datasets"],
     summary="Import observations as a reusable dataset",
@@ -125,6 +129,17 @@ def make_dataset(
 
     ``maskedRanges`` deletes data: ``disease_cases`` inside the ranges is stored as empty
     and the submitted values are not kept. They cannot be recovered or unmasked later.
+    """
+    return import_dataset(request, original_request, dry_run, worker_settings)
+
+
+def import_dataset(
+    request: DatasetMakeRequest, original_request: dict, dry_run: bool, worker_settings
+) -> ImportSummaryResponse:
+    """Validate the observations and polygons, then queue the import unless this is a dry run.
+
+    Shared by make-dataset and the file upload, so both validate, reject and store the same way.
+    ``original_request`` is what the job keeps as its request, so it must not hold more than the caller sent.
     """
     feature_names, provided_data, rejections = _read_and_validate_dataset(request, dry_run)
     check_masked_ranges_match(request.masked_ranges, provided_data, request.target_column)
@@ -345,6 +360,7 @@ def _filter_dataset_by_locations(
 
 @router.get(
     "/compatible-backtests/{backtestId}",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=list[BacktestRead],
     tags=["Backtests"],
     summary="Find backtests that can be compared with this one",
@@ -387,6 +403,7 @@ def get_compatible_backtests(
 
 @router.get(
     "/backtest-overlap/{backtestId1}/{backtestId2}",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=BacktestDomain,
     tags=["Backtests"],
     summary="Inspect the shared regions and periods of two backtests",
@@ -414,6 +431,7 @@ def get_backtest_overlap(
 
 @router.get(
     "/prediction-entry",
+    dependencies=[require(Permission.READ_PREDICTIONS)],
     response_model=list[PredictionEntry],
     tags=["Predictions"],
     summary="Read forecast quantiles for a prediction (query parameter id)",
@@ -478,6 +496,7 @@ def _prediction_entries_response(session: Session, prediction_id: int, quantiles
 
 @router.get(
     "/evaluation-entry",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=list[EvaluationEntry],
     tags=["Backtests"],
     summary="Read forecast quantiles from a backtest",
@@ -552,6 +571,7 @@ def get_evaluation_entries(
 
 @router.post(
     "/create-backtest",
+    dependencies=[require(Permission.RUN_BACKTESTS)],
     response_model=JobResponse,
     tags=["Backtests"],
     summary="Run a backtest against a stored dataset",
@@ -608,7 +628,83 @@ def create_backtest(
 
 
 @router.post(
+    "/create-hpo-backtest",
+    dependencies=[require(Permission.RUN_BACKTESTS)],
+    response_model=JobResponse,
+    tags=["Backtests"],
+    summary="Optimize a model and evaluate it against an existing backtest specification",
+)
+def create_hpo_backtest(
+    request: MakeHpoBacktestRequest,
+    original_request: dict = Depends(get_job_request),
+    session: Session = Depends(get_session),
+):
+    template = session.get(ModelTemplateDB, request.model_template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail=f"Model template {request.model_template_id} not found")
+    specification = session.get(BacktestSpecification, request.backtest_specification_id)
+    if specification is None:
+        raise HTTPException(
+            status_code=404, detail=f"Backtest specification {request.backtest_specification_id} not found"
+        )
+    if template.archived:
+        raise HTTPException(status_code=409, detail=f"Model template {request.model_template_id} is archived")
+    if not template.hpo_search_space:
+        raise HTTPException(
+            status_code=422, detail=f"Model template {request.model_template_id} has no HPO search space"
+        )
+    if request.additional_continuous_covariates and not template.allow_free_additional_continuous_covariates:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Model template {request.model_template_id} does not allow additional continuous covariates",
+        )
+    stored_dataset = session.get(DataSetTable, specification.dataset_id)
+    if stored_dataset is None:
+        raise HTTPException(status_code=404, detail=f"Dataset {specification.dataset_id} not found")
+    require_dataset_target(stored_dataset, specification.target_column)
+    if stored_dataset.masked_ranges:
+        try:
+            wf.check_backtest_on_masked_dataset(
+                session,
+                specification.dataset_id,
+                specification.n_periods,
+                specification.n_splits,
+                specification.stride,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from e
+    job = worker.queue_db(
+        wf.run_hpo_backtest,
+        request,
+        **{
+            JOB_REQUEST_KW: original_request,
+            JOB_TYPE_KW: JobType.EVALUATION_LEGACY,  # maybe change
+            JOB_NAME_KW: request.name,
+            JOB_METADATA_KW: {
+                "model_version": template.version,
+                "dataset_id": specification.dataset_id,
+                "parameters": {
+                    "model_template_id": template.id,
+                    "backtest_specification_id": specification.id,
+                    "target_column": specification.target_column,
+                    "n_periods": specification.n_periods,
+                    "n_splits": specification.n_splits,
+                    "stride": specification.stride,
+                    "n_retrain": specification.n_retrain,
+                    "future_weather_provider": specification.future_weather_provider,
+                    "n_trials": request.n_trials,
+                    "additional_continuous_covariates": request.additional_continuous_covariates,
+                },
+            },
+        },
+    )
+
+    return JobResponse(id=job.id)
+
+
+@router.post(
     "/create-backtests",
+    dependencies=[require(Permission.RUN_BACKTESTS)],
     response_model=MakeBacktestsResponse,
     tags=["Backtests"],
     summary="Run several configured models under one evaluation specification",
@@ -671,6 +767,7 @@ def create_backtests(
 
 @router.post(
     "/make-prediction",
+    dependencies=[require(Permission.RUN_PREDICTIONS)],
     response_model=JobResponse,
     tags=["Predictions"],
     deprecated=True,
@@ -678,6 +775,7 @@ def create_backtests(
 )
 def make_prediction(
     request: MakePredictionRequest,
+    http_request: Request,
     original_request: dict = Depends(get_job_request),
     worker_settings=Depends(get_settings),
     session: Session = Depends(get_session),
@@ -693,6 +791,7 @@ def make_prediction(
     ``/v1/jobs/{id}`` for the result. Without ``nPeriods``, the stored default
     for the data's period type is used, kept within the range the model supports.
     """
+    ensure(http_request, Permission.WRITE_DATASETS, "stores the observations as a dataset")
     request.type = "prediction"
     feature_names = list({entry.feature_name for entry in request.provided_data})
     reject_mask_indicator_input(feature_names)
@@ -736,6 +835,7 @@ def make_prediction(
 
 @router.get(
     "/prediction-entry/{predictionId}",
+    dependencies=[require(Permission.READ_PREDICTIONS)],
     response_model=list[PredictionEntry],
     tags=["Predictions"],
     summary="Read forecast quantiles for a prediction (path parameter id)",
@@ -755,6 +855,7 @@ def get_prediction_entries(
 
 @router.get(
     "/actual-cases/{backtestId}",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=DataList,
     tags=["Backtests"],
     name="get_actual_cases_alias",
@@ -762,6 +863,7 @@ def get_prediction_entries(
 )
 @router.get(
     "/actualCases/{backtestId}",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=DataList,
     tags=["Backtests"],
     deprecated=True,
@@ -940,6 +1042,7 @@ data_sources = [
 
 @router.get(
     "/data-sources",
+    dependencies=[require(Permission.READ_SETTINGS)],
     response_model=list[ChapDataSource],
     tags=["Datasets"],
     summary="Discover which external data sources can feed a dataset",
@@ -969,6 +1072,7 @@ STRUCTURAL_FIELDS = RESERVED_FIELDS - {"disease_cases"}
 
 @router.get(
     "/covariate-names",
+    dependencies=[require(Permission.READ_SETTINGS)],
     response_model=list[CovariateNameSuggestion],
     tags=["Datasets"],
     summary="Suggest covariate names for a model-independent dataset",
@@ -1008,6 +1112,7 @@ def get_covariate_names(session: Session = Depends(get_session)) -> list[Covaria
 
 @router.post(
     "/create-backtest-with-data/",
+    dependencies=[require(Permission.RUN_BACKTESTS)],
     response_model=ImportSummaryResponse,
     tags=["Backtests"],
     deprecated=True,
@@ -1015,6 +1120,7 @@ def get_covariate_names(session: Session = Depends(get_session)) -> list[Covaria
 )
 def create_backtest_with_data(
     request: MakeBacktestWithDataRequest,
+    http_request: Request,
     original_request: dict = Depends(get_job_request),
     dry_run: bool = Query(
         False, description="If True, only run validation and do not create a backtest", alias="dryRun"
@@ -1036,6 +1142,8 @@ def create_backtest_with_data(
     This endpoint remains available for older clients and will be removed in a later release.
     Pass ``dryRun=true`` to validate only; a real run returns a job id to poll via ``/v1/jobs/{id}``.
     """
+    if not dry_run:
+        ensure(http_request, Permission.WRITE_DATASETS, "stores the observations as a dataset")
     feature_names, provided_data_processed, rejections = _read_and_validate_dataset(request, dry_run)
     if dry_run and not provided_data_processed.locations():
         return ImportSummaryResponse(id=None, imported_count=0, rejected=rejections)
@@ -1162,6 +1270,7 @@ class BacktestParameterInfo(DBModel):
 
 @router.get(
     "/backtest-parameters",
+    dependencies=[require(Permission.READ_SETTINGS)],
     response_model=list[BacktestParameterInfo],
     response_model_exclude_none=True,
     tags=["Backtests"],
@@ -1205,6 +1314,7 @@ class WeatherProviderInfo(DBModel):
 
 @router.get(
     "/weather-providers",
+    dependencies=[require(Permission.READ_SETTINGS)],
     response_model=list[WeatherProviderInfo],
     tags=["Backtests"],
     summary="Discover which future-weather providers are available",
@@ -1228,6 +1338,7 @@ def list_future_weather_providers():
 
 @router.get(
     "/thresholds/strategies",
+    dependencies=[require(Permission.READ_SETTINGS)],
     response_model=list[ThresholdStrategyInfo],
     tags=["Datasets"],
     summary="Discover which threshold strategies are available",
@@ -1246,6 +1357,7 @@ def list_threshold_strategy_types():
 
 @router.post(
     "/thresholds",
+    dependencies=[require(Permission.READ_DATASETS)],
     response_model=ThresholdResponse,
     tags=["Datasets"],
     summary="Compute thresholds (endemic channel) for a dataset",
@@ -1344,6 +1456,7 @@ class OutbreakMetricsResponse(DBModel):
 
 @router.get(
     "/outbreak-metrics",
+    dependencies=[require(Permission.READ_SETTINGS)],
     response_model=list[OutbreakMetricInfo],
     tags=["Metrics"],
     summary="Discover which outbreak metrics are available",
@@ -1363,6 +1476,7 @@ def list_outbreak_metrics():
 
 @router.get(
     "/backtests/{backtestId}/outbreak-metrics",
+    dependencies=[require(Permission.READ_BACKTESTS)],
     response_model=OutbreakMetricsResponse,
     tags=["Metrics"],
     summary="Score a backtest's outbreak alerts against an alert policy",
