@@ -145,6 +145,15 @@ def test_saved_defaults_are_used_by_backtests(
     }
 
 
+def test_backtest_parameter_labels_are_translated(override_session, french_catalog):
+    response = client.get("/v1/analytics/backtest-parameters", headers={"Accept-Language": "fr"})
+    assert response.status_code == 200, response.text
+    labels = {item["name"]: item["label"] for item in response.json()}
+    assert labels["nPeriods"] == french_catalog["Forecast periods"]
+    # Not in the catalog, so it falls back to the English source.
+    assert labels["nSplits"] == "Number of splits"
+
+
 def test_explicit_parameters_override_saved_defaults(
     override_session, backend_settings_payload, analytics_worker, seeded_session
 ):

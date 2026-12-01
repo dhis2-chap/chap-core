@@ -48,6 +48,7 @@ import altair as alt
 import pandas as pd
 import pytest
 
+from chap_core import i18n
 from chap_core.assessment.backtest_plots import (
     BacktestPlotBase,
     FacetDimension,
@@ -246,6 +247,16 @@ def test_horizon_grid_cell_title_only_in_full_grid(observations_df, forecasts_df
 
     full_plot = plotter.get_full_plot(observations_df, forecasts_df)
     assert f"{location} | horizon {horizon}" in json.dumps(full_plot.to_dict(format="vega"))
+
+
+def test_horizon_grid_summary_labels_are_translated(observations_df, forecasts_df, french_catalog):
+    token = i18n.current_translations.set(i18n.load_translations()["fr"])
+    try:
+        spec = json.dumps(HorizonLocationGridPlot().get_full_plot(observations_df, forecasts_df).to_dict(format="vega"))
+    finally:
+        i18n.current_translations.reset(token)
+    assert f'"horizon": "{french_catalog["overall"]}"' in spec
+    assert '"horizon": "overall"' not in spec
 
 
 def test_horizon_grid_subplot_handles_empty_forecasts(observations_df, forecasts_df):

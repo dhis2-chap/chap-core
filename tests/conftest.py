@@ -587,6 +587,8 @@ def french_catalog(tmp_path, monkeypatch):
         "Shows truth vs predictions over time with uncertainty bands and historical context.": "Compare les observations et les prévisions avec leurs intervalles d'incertitude.",
         "Backtest Forecasts with Observations": "Prévisions rétrospectives et observations",
         "CRPS Normalized": "CRPS normalisé",
+        "Forecast periods": "Périodes de prévision",
+        "overall": "ensemble",
         "Mean Absolute Error - measures average absolute prediction error": "Erreur absolue moyenne - mesure l'erreur absolue moyenne des prévisions",
         "Relative improvement over the reference: 0.2 means 20% better, -0.5 means 50% worse.": "Amélioration relative par rapport à la référence : 0,2 signifie 20 % de mieux, -0,5 signifie 50 % de moins.",
     }

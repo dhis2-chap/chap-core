@@ -127,17 +127,19 @@ def _build_summary_table(
             if location is not None:
                 subset = subset[subset["location"] == location]
             mean_val = subset["metric"].mean() if not subset.empty else float("nan")
-            rows.append({"metric": metric_name, "horizon": f"hz {hz}", "value": f"{mean_val:.2f}"})
+            rows.append(
+                {"metric": metric_name, "horizon": gettext("hz {hz}").format(hz=hz), "value": f"{mean_val:.2f}"}
+            )
         # Overall (all horizons)
         subset = mdf if location is None else mdf[mdf["location"] == location]
         mean_val = subset["metric"].mean() if not subset.empty else float("nan")
-        rows.append({"metric": metric_name, "horizon": "overall", "value": f"{mean_val:.2f}"})
+        rows.append({"metric": metric_name, "horizon": gettext("overall"), "value": f"{mean_val:.2f}"})
 
     df = pd.DataFrame(rows)
     if df.empty:
         return _empty_placeholder(CELL_WIDTH, 60)
 
-    horizon_order = [f"hz {hz}" for hz in horizons] + ["overall"]
+    horizon_order = [gettext("hz {hz}").format(hz=hz) for hz in horizons] + [gettext("overall")]
 
     return (  # type: ignore[no-any-return]
         alt.Chart(df)

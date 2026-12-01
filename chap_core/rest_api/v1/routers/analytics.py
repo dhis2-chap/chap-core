@@ -1290,7 +1290,7 @@ def list_backtest_parameters(
     return [
         BacktestParameterInfo(
             name=field.alias or name,
-            label=properties[name]["title"],
+            label=gettext(field.title or ""),
             description=field.description,
             default=defaults.get(name, field.default),
             type=properties[name]["type"],
