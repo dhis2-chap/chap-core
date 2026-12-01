@@ -596,6 +596,7 @@ def french_catalog(tmp_path, monkeypatch):
     for source, translated in messages.items():
         catalog.add(source, translated)
     catalog.add("RMSE", "Unreviewed translation", flags=["fuzzy"])
+    catalog.add("hz {hz}", "hz {horizon}")
     with (tmp_path / "fr.po").open("wb") as output:
         write_po(output, catalog)
     monkeypatch.setattr(i18n, "LOCALES_DIR", tmp_path)

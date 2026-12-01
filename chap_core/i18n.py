@@ -6,6 +6,7 @@ from functools import cache
 from gettext import GNUTranslations, NullTranslations
 from io import BytesIO
 from pathlib import Path
+from string import Formatter
 
 logger = logging.getLogger(__name__)
 LOCALES_DIR = Path(__file__).parent / "locales"
@@ -24,6 +25,13 @@ def N_(message: str) -> str:
     return message
 
 
+def _placeholders(text: str) -> set[str] | None:
+    try:
+        return {field for _, field, _, _ in Formatter().parse(text) if field is not None}
+    except ValueError:
+        return None
+
+
 @cache
 def load_translations() -> dict[str, NullTranslations]:
     """Load shipped PO files once, compiling in memory so wheels and Docker work alike."""
@@ -37,6 +45,14 @@ def load_translations() -> dict[str, NullTranslations]:
         try:
             with path.open("rb") as source:
                 catalog = read_po(source, abort_invalid=True)
+            for message in catalog:
+                # A renamed or dropped placeholder would make .format() raise; use the English source.
+                if not isinstance(message.id, str) or not isinstance(message.string, str) or not message.string:
+                    continue
+                expected = _placeholders(message.id)
+                if expected and _placeholders(message.string) != expected:
+                    logger.warning("Ignoring %s translation of %r: placeholders differ", path.name, message.id)
+                    message.string = ""
             compiled = BytesIO()
             write_mo(compiled, catalog)
             compiled.seek(0)

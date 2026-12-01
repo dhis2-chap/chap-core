@@ -6,8 +6,9 @@ model author's naming. API error and status messages stay English.
 
 Clients send the user's UI language in `Accept-Language`, using the DHIS2 locale
 key, for example `fr`, `fr_CA` or `uz_UZ_Cyrl`. Chap honors quality weights and
-falls back to a base language, then English. Missing and fuzzy translations also
-fall back to the English source string. Responses include `Content-Language` and
+falls back to a base language, then English. Missing and fuzzy translations, and
+translations whose `{placeholders}` differ from the source, also fall back to the
+English source string. Responses include `Content-Language` and
 `Vary: Accept-Language`.
 
 Translation happens in the request context, including synchronous handlers. Model

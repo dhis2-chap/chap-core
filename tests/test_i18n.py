@@ -31,6 +31,15 @@ def test_empty_text_is_not_translated_to_the_catalog_header(french_catalog):
         i18n.current_translations.reset(token)
 
 
+def test_translation_with_changed_placeholders_falls_back_to_english(french_catalog):
+    token = i18n.current_translations.set(i18n.load_translations()["fr"])
+    try:
+        assert i18n.gettext("hz {hz}").format(hz=1) == "hz 1"
+        assert i18n.gettext("overall") == french_catalog["overall"]
+    finally:
+        i18n.current_translations.reset(token)
+
+
 def test_broken_catalog_falls_back_to_english(tmp_path, monkeypatch):
     (tmp_path / "fr.po").write_text('msgid "Map"\nmsgstr "Carte"\nnot po syntax\n')
     monkeypatch.setattr(i18n, "LOCALES_DIR", tmp_path)
