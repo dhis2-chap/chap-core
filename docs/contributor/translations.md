@@ -40,12 +40,14 @@ separate compilation step. Restart Chap after updating catalogs.
 
 ## Transifex
 
-Chap-core is the `chap-core-en-pot` resource in the `hisp-uio/modeling-app`
+Chap-core is the `master--chap-core-en-pot` resource in the `hisp-uio/modeling-app`
 project, next to the chap-frontend resources, configured in `.tx/config` with the
-same `lang_map`, so PO files are named after DHIS2 locale keys. For
-chap-frontend, dhis2-bot opens PRs with translated PO files from Transifex; ask the
-DHIS2 apps team to set up the same sync for `dhis2-chap/chap-core`. Until then, a
-maintainer pushes the source with `tx push -s` and adds PO files by hand.
+same `lang_map`, so PO files are named after DHIS2 locale keys. The resource name
+carries the branch, like the chap-frontend resources (`main--apps-modeling-en-pot`).
+For chap-frontend, dhis2-bot opens PRs with translated PO files from Transifex; ask
+the DHIS2 apps team to set up the same sync for `dhis2-chap/chap-core`. Until then, a
+maintainer pushes the source from `master` with `tx push -s --branch master` and adds
+PO files by hand with `tx pull --branch master`.
 
 The Modeling App must explicitly send the DHIS2 user's UI language, and the DHIS2
 route must forward `Accept-Language`. Verify this through the deployed route as
