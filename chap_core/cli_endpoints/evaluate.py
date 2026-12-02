@@ -202,12 +202,11 @@ def _run_eval(
     """
     from chap_core.assessment.evaluation import Evaluation
     from chap_core.assessment.evaluation_metadata import EvaluatedModel
-    from chap_core.assessment.target_mask import check_mask_outside_evaluation_window
+    from chap_core.assessment.evaluation_setup import EvaluationSetup
     from chap_core.external.ExtendedPredictor import ExtendedPredictor
     from chap_core.log_config import initialize_logging
     from chap_core.models.model_template import ModelTemplate
     from chap_core.models.utils import CHAP_RUNS_DIR
-    from chap_core.rest_api.db_worker_functions import validate_and_filter_dataset_for_evaluation
 
     # The same can be done for backtest_params and run_config,
     # or have them depend on cyclopts
@@ -230,17 +229,7 @@ def _run_eval(
     csv_path, url_geojson_path = resolve_csv_path(dataset_csv)
     geojson_path = url_geojson_path or discover_geojson(csv_path)
     dataset = load_dataset_from_csv(csv_path, geojson_path, column_mapping, data_config)
-    check_mask_outside_evaluation_window(
-        dataset, backtest_params.n_periods, backtest_params.n_splits, backtest_params.stride
-    )
-
-    dataset = validate_and_filter_dataset_for_evaluation(
-        dataset,
-        target_name="disease_cases",
-        n_periods=backtest_params.n_periods,
-        n_splits=backtest_params.n_splits,
-        stride=backtest_params.stride,
-    )
+    dataset, _ = EvaluationSetup.resolve(dataset, backtest_params)
 
     if dry_run and estimator_options.mode != EstimatorMode.NORMAL:
         logger.warning(

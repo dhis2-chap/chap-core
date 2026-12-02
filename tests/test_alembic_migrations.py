@@ -617,7 +617,7 @@ class TestAlembicMigrations:
 @pytest.mark.slow
 def test_target_column_migration_preserves_and_separates_specifications(engine):
     from alembic import command
-    from chap_core.api_types import BacktestParams
+    from chap_core.assessment.evaluation_setup import EvaluationSetup
     from chap_core.database.database import SessionWrapper
     from sqlmodel import Session
 
@@ -652,10 +652,12 @@ def test_target_column_migration_preserves_and_separates_specifications(engine):
     assert targets == ["disease_cases", "cases"]
     with Session(engine) as session:
         wrapper = SessionWrapper(session=session)
-        default = wrapper.get_or_create_backtest_specification(1, BacktestParams(), ["A"])
+        default = wrapper.get_or_create_backtest_specification(1, EvaluationSetup(org_units=["A"]))
         assert default.id == 1
         assert default.target_column == "disease_cases"
-        custom = wrapper.get_or_create_backtest_specification(1, BacktestParams(), ["A"], target_column="cases")
+        custom = wrapper.get_or_create_backtest_specification(
+            1, EvaluationSetup(org_units=["A"], target_column="cases")
+        )
         assert custom.id != default.id
         # A downgrade must merge the identities and keep the backtest pointing at a valid row.
         model = ConfiguredModelDB(name="test", model_template=ModelTemplateDB(name="test", version="1"))

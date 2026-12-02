@@ -11,6 +11,7 @@ from sqlalchemy import Enum as SAEnum
 from sqlmodel import Field, Relationship, col, or_, select
 
 from chap_core.api_types import BacktestParams
+from chap_core.assessment.evaluation_setup import EvaluationSetup
 from chap_core.database.alert_tables import AlertPolicy, AlertPolicyRead
 from chap_core.database.base_tables import CREATED_BY_DESCRIPTION, DBModel, PeriodID, UtcDatetime, utc_now
 from chap_core.database.dataset_tables import DataSet, DataSetInfo, DataSource, PydanticListType
@@ -69,6 +70,15 @@ class BacktestSpecification(BacktestParams, table=True):
             "dataset_id", "target_column", *BacktestParams.model_fields, name="uq_backtestspecification_params"
         ),
     )
+
+    @property
+    def setup(self) -> EvaluationSetup:
+        """The evaluation setup of this row, without its dataset and database identity."""
+        return EvaluationSetup(
+            params=BacktestParams.model_validate({name: getattr(self, name) for name in BacktestParams.model_fields}),
+            target_column=self.target_column,
+            org_units=self.org_units,
+        )
 
 
 class BacktestBase(DBModel):

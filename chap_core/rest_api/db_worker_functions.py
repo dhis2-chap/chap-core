@@ -5,13 +5,13 @@ from functools import wraps
 from typing import TYPE_CHECKING, cast, get_type_hints
 from uuid import uuid4
 
-import numpy as np
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from chap_core.api_types import BacktestParams, EstimatorMode, EstimatorOptions
 from chap_core.assessment.evaluation import Evaluation
 from chap_core.assessment.evaluation_metadata import EvaluatedModel
+from chap_core.assessment.evaluation_setup import EvaluationSetup, check_target_column
 from chap_core.assessment.forecast import forecast_ahead
 from chap_core.assessment.metrics import compute_all_aggregated_metrics
 from chap_core.assessment.target_mask import (
@@ -70,32 +70,6 @@ def convert_dicts_to_models(func):
         return func(*bound.args, **bound.kwargs)
 
     return wrapper
-
-
-def validate_and_filter_dataset_for_evaluation(
-    dataset: DataSet, target_name: str, n_periods: int, n_splits: int, stride: int
-) -> DataSet:
-    evaluation_length = n_periods + (n_splits - 1) * stride
-    new_data: dict = {}
-    rejected: list[str] = []
-    for location, data in dataset.items():
-        training_target = getattr(data, target_name)[:-evaluation_length]
-        if np.any(np.logical_not(np.isnan(training_target))):
-            new_data[location] = data
-        else:
-            rejected.append(location)
-
-    if rejected:
-        logger.warning(f"Rejected regions: {rejected} due to missing target values for the whole training period")
-    logger.info(f"Remaining regions: {list(new_data.keys())} with {len(new_data)} entries")
-
-    return DataSet(new_data, metadata=dataset.metadata, polygons=dataset.polygons)
-
-
-def check_target_column(dataset: DataSet, column: str) -> None:
-    """Raise if the dataset has no `column` to use as the target."""
-    if column not in dataset.field_names():
-        raise ValueError(f"Dataset has no target column {column!r}")
 
 
 def _use_as_disease_cases(dataset: DataSet, column: str) -> DataSet:
@@ -231,21 +205,10 @@ def run_hpo_backtest(
         raise ValueError(f"Model template '{template_db.name}' is archived")
     if not template_db.hpo_search_space:
         raise ValueError(f"Model template '{template_db.name}' has no HPO search space")
-    backtest_params = BacktestParams.model_validate(
-        {field: getattr(specification, field) for field in BacktestParams.model_fields}
-    )
-    dataset, target_column = load_masked_dataset(session.session, specification.dataset_id, specification.target_column)
-    # checks copied from resolve_backtest_specification used in create_backtest
-    check_mask_outside_evaluation_window(
-        dataset, backtest_params.n_periods, backtest_params.n_splits, backtest_params.stride
-    )
-    dataset = validate_and_filter_dataset_for_evaluation(
-        dataset,
-        target_name=target_column,
-        n_periods=backtest_params.n_periods,
-        n_splits=backtest_params.n_splits,
-        stride=backtest_params.stride,
-    )
+    setup = specification.setup
+    backtest_params = setup.params
+    dataset, target_column = load_masked_dataset(session.session, specification.dataset_id, setup.target_column)
+    dataset = setup.apply(dataset)
     # same as create_backtest
     dataset = _use_as_disease_cases(dataset, target_column)
     require_model_covariates(dataset, template_db.required_covariates, request.additional_continuous_covariates)
@@ -376,27 +339,8 @@ def resolve_backtest_specification(
     and the multi-model endpoint, which resolves the specification up front so its id
     can be returned before any job has run.
     """
-    check_target_column(dataset, target_column)
-    check_mask_outside_evaluation_window(dataset, params.n_periods, params.n_splits, params.stride)
-    dataset = validate_and_filter_dataset_for_evaluation(
-        dataset,
-        target_name=target_column,
-        n_periods=params.n_periods,
-        n_splits=params.n_splits,
-        stride=params.stride,
-    )
-    if not list(dataset.locations()):
-        raise ValueError(
-            "No org unit has target data left to train on: the evaluation window "
-            f"(n_periods={params.n_periods}, n_splits={params.n_splits}, stride={params.stride}) "
-            "covers the whole dataset."
-        )
-    specification = session.get_or_create_backtest_specification(
-        dataset_id=dataset_id,
-        params=params,
-        org_units=list(dataset.locations()),
-        target_column=target_column,
-    )
+    dataset, setup = EvaluationSetup.resolve(dataset, params, target_column)
+    specification = session.get_or_create_backtest_specification(dataset_id, setup)
     return dataset, specification
 
 
