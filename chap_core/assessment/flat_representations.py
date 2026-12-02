@@ -194,3 +194,15 @@ DIM_REGISTRY: Mapping[DataDimension, tuple[type, Check | None]] = {
     DataDimension.time_period: (str, None),
     DataDimension.horizon_distance: (int, Check.ge(1)),
 }
+
+
+def origin_periods(forecasts: pd.DataFrame) -> pd.Series:
+    """The last period each forecast row's run had data for: its target period minus its horizon."""
+    origins = {
+        (period, horizon): (TimePeriod.parse(period) - horizon * TimePeriod.parse(period).time_delta).id
+        for period, horizon in forecasts[["time_period", "horizon_distance"]].drop_duplicates().itertuples(index=False)
+    }
+    return pd.Series(
+        [origins[key] for key in zip(forecasts.time_period, forecasts.horizon_distance, strict=True)],
+        index=forecasts.index,
+    )

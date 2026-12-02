@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from chap_core.assessment.metrics.mae import MAEMetric
-from chap_core.services.selection_bias_service import (
+from chap_core.assessment.selection_bias import (
     SelectionBiasError,
     SplitScores,
     estimate_selection_bias,
