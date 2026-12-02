@@ -8,6 +8,7 @@ every evaluation made on the benchmark.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import uuid
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from chap_core.exceptions import ChapBenchmarkError
 from chap_core.project import model_label
 
 if TYPE_CHECKING:
+    from chap_core.assessment.selection_bias import SelectionBiasAnalysis
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
 
 BENCHMARK_FILE = "benchmark.yaml"
@@ -168,3 +170,52 @@ class Benchmark:
             return []
         lines = path.read_text(encoding="utf-8").splitlines()
         return [BenchmarkEvaluation.model_validate_json(line) for line in lines if line.strip()]
+
+    def selection_bias(
+        self, baseline_model: str, metric_id: str, horizon_distance: int | None = None
+    ) -> tuple[list[BenchmarkEvaluation], SelectionBiasAnalysis]:
+        """Estimate how much picking the best model on the benchmark flatters it.
+
+        The candidates are the newest evaluation of each model and configuration, except the
+        baseline's. Returns them with the analysis, whose indices follow the candidates.
+
+        Raises ChapBenchmarkError if the baseline has not been evaluated on the benchmark, fewer than
+        two other models have, or the estimate cannot be made on the benchmark's split points.
+        """
+        from chap_core.assessment.evaluation import Evaluation
+        from chap_core.assessment.selection_bias import (
+            SelectionBiasError,
+            analyse_selection_bias,
+            selection_bias_metric,
+        )
+
+        newest: dict[tuple[str, str], BenchmarkEvaluation] = {}
+        for evaluation in self.evaluations():
+            if evaluation.model is not None:
+                key = (evaluation.model.name, json.dumps(evaluation.model.configuration, sort_keys=True))
+                newest[key] = evaluation
+        baselines = [evaluation for (name, _), evaluation in newest.items() if name == baseline_model]
+        candidates = [evaluation for (name, _), evaluation in newest.items() if name != baseline_model]
+        if not baselines:
+            raise ChapBenchmarkError(
+                f"The baseline '{baseline_model}' has not been evaluated on the benchmark. "
+                f"Models evaluated: {sorted({name for name, _ in newest})}"
+            )
+        if len(candidates) < 2:
+            raise ChapBenchmarkError(
+                f"Need at least 2 models on the benchmark besides the baseline, found {len(candidates)}"
+            )
+
+        def flat(evaluation: BenchmarkEvaluation):
+            return Evaluation.from_file(self.root / evaluation.file).to_flat()
+
+        try:
+            analysis = analyse_selection_bias(
+                selection_bias_metric(metric_id),
+                [flat(candidate) for candidate in candidates],
+                flat(baselines[-1]),
+                horizon_distance,
+            )
+        except SelectionBiasError as e:
+            raise ChapBenchmarkError(str(e)) from e
+        return candidates, analysis

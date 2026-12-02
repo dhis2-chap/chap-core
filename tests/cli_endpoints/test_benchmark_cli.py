@@ -5,7 +5,7 @@ import yaml
 
 from chap_core.api_types import BacktestParams
 from chap_core.benchmark import Benchmark
-from chap_core.cli_endpoints.benchmark import init_cmd, run_cmd, show_cmd
+from chap_core.cli_endpoints.benchmark import init_cmd, run_cmd, selection_bias_cmd, show_cmd
 from chap_core.exceptions import ChapBenchmarkError
 
 PARAMS = BacktestParams(n_periods=3, n_splits=2)
@@ -64,3 +64,28 @@ def test_run_refuses_a_changed_dataset(benchmark_dir):
     with pytest.raises(ChapBenchmarkError, match="has changed since the benchmark was created"):
         run_cmd(benchmark_dir, model_name="builtin:seasonal_median")
     assert benchmark.evaluations() == []
+
+
+def test_selection_bias_of_the_best_model_on_a_benchmark(tmp_path, laos_csv, capsys):
+    directory = tmp_path / "benchmark"
+    init_cmd(directory, dataset_csv=laos_csv, backtest_params=BacktestParams(n_periods=1, n_splits=8))
+    for model in ("builtin:global_median", "builtin:seasonal_median", "builtin:persistence"):
+        run_cmd(directory, model_name=model)
+
+    candidates, analysis = Benchmark.load(directory).selection_bias("builtin:global_median", "mae")
+    assert [candidate.model.name for candidate in candidates if candidate.model] == [
+        "builtin:seasonal_median",
+        "builtin:persistence",
+    ]
+    assert len(analysis.split_periods) == 8
+    assert analysis.estimate.n_draws_picked.sum() == analysis.estimate.n_draws_scored
+
+    selection_bias_cmd(directory, baseline_model="builtin:global_median", metric="mae")
+    assert "Estimated bias:" in capsys.readouterr().out
+
+
+def test_selection_bias_needs_the_baseline_on_the_benchmark(benchmark_dir):
+    run_cmd(benchmark_dir, model_name="builtin:seasonal_median")
+
+    with pytest.raises(ChapBenchmarkError, match="has not been evaluated on the benchmark"):
+        selection_bias_cmd(benchmark_dir, baseline_model="builtin:global_median")

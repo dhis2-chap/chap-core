@@ -100,6 +100,60 @@ def show_cmd(directory: BenchmarkDirArg) -> None:
     print(pd.DataFrame(rows).to_string(index=False))
 
 
+def selection_bias_cmd(
+    directory: BenchmarkDirArg,
+    baseline_model: Annotated[
+        str,
+        Parameter(help="The model the others are compared with, by the name it was given to chap benchmark run"),
+    ],
+    metric: Annotated[
+        str,
+        Parameter(help="Id of a mean-aggregated metric with a comparison operator, such as crps_log1p or mae"),
+    ] = "crps_log1p",
+    horizon_distance: Annotated[
+        int | None,
+        Parameter(help="Score only this horizon distance. By default every horizon distance is scored."),
+    ] = None,
+) -> None:
+    """Estimate how much picking the best model on a benchmark flatters it.
+
+    The best model is the one with the best comparison with the baseline over all split points.
+    Part of its lead is luck. The estimate comes from a bootstrap over the benchmark's split
+    points: each draw picks the best model on the drawn split points and is scored on the ones
+    it left out. No model is run again. The newest evaluation of each model and configuration
+    is used.
+    """
+    import pandas as pd
+
+    from chap_core.benchmark import Benchmark
+
+    candidates, analysis = Benchmark.load(directory).selection_bias(baseline_model, metric, horizon_distance)
+    estimate = analysis.estimate
+    validation_value = float(estimate.final_values[estimate.final_index])
+    picked = candidates[estimate.final_index]
+    assert picked.model is not None
+    table = pd.DataFrame(
+        {
+            "model": [candidate.model.name if candidate.model else None for candidate in candidates],
+            "file": [candidate.file for candidate in candidates],
+            "validation_value": estimate.final_values,
+            "draws_picked": estimate.n_draws_picked,
+        }
+    ).sort_values("validation_value", ascending=False, na_position="last")
+    print(
+        f"Metric: {metric}, compared with {baseline_model}\n"
+        f"Split points: {len(analysis.split_periods)} ({analysis.split_periods[0]} to {analysis.split_periods[-1]}), "
+        f"horizon distances: {', '.join(map(str, analysis.horizon_distances))}\n"
+        f"Draws: {estimate.n_draws}, of which {estimate.n_draws_scored} scored, "
+        f"in blocks of {estimate.block_size} split points\n\n"
+        f"{table.to_string(index=False)}\n\n"
+        f"Picked model:     {picked.model.name}\n"
+        f"Validation value: {validation_value:.4f}\n"
+        f"Estimated bias:   {estimate.estimated_bias:.4f}\n"
+        f"Estimated value:  {validation_value - estimate.estimated_bias:.4f} on new data"
+    )
+
+
 def register_commands(app):
     """Register the benchmark commands with the CLI app."""
     from cyclopts import App
@@ -108,4 +162,5 @@ def register_commands(app):
     benchmark_app.command(name="init")(init_cmd)
     benchmark_app.command(name="run")(run_cmd)
     benchmark_app.command(name="show")(show_cmd)
+    benchmark_app.command(name="selection-bias")(selection_bias_cmd)
     app.command(benchmark_app)
