@@ -20,12 +20,13 @@ Some names in the code are older than the team's terms, or differ from them. Use
 
 The abstract class every model in chap-core is run through (`chap_core/models/configured_model.py`). It has `train` and `predict`. `ModelTemplate.get_model` returns one, made from the template and a `ModelConfiguration`.
 
-### `ExternalModel` and `ExternalWebModel`
+### `ExternalModel`, `ExternalWebModel` and `ExternalChapkitModel`
 
-The two `ConfiguredModel` classes for models developed outside chap-core, for example in R.
+The `ConfiguredModel` classes for models developed outside chap-core, for example in R.
 
 - `ExternalModel` (`chap_core/models/external_model.py`) runs the model's own train and predict commands through a runner.
 - `ExternalWebModel` (`chap_core/models/external_web_model.py`) calls a model that runs as a web service, at a URL.
+- `ExternalChapkitModel` (`chap_core/models/external_chapkit_model.py`) calls a model that runs as a chapkit service, through the chapkit REST API.
 
 ### `Runner` and `TrainPredictRunner`
 
