@@ -27,8 +27,18 @@ def test_apply_rejects_a_dataset_with_other_org_units(weekly_full_data):
     locations = list(weekly_full_data.locations())
     fewer = DataSet({location: weekly_full_data[location] for location in locations[1:]})
 
-    with pytest.raises(ValueError, match="org units do not match"):
+    with pytest.raises(ValueError, match=f"org units do not match.*in the setup but not evaluated.*{locations[0]}"):
         setup.apply(fewer)
+
+
+def test_apply_names_org_units_the_setup_does_not_have(weekly_full_data):
+    _, setup = EvaluationSetup.resolve(weekly_full_data, PARAMS)
+    dropped = setup.org_units[0]
+    legacy = setup.model_copy(update={"org_units": setup.org_units[1:]})
+
+    with pytest.raises(ValueError, match=f"evaluated in the dataset but not in the setup.*{dropped}") as error:
+        legacy.apply(weekly_full_data)
+    assert "in the setup but not evaluated" not in str(error.value)
 
 
 def test_backtest_specification_gives_its_setup(weekly_full_data):

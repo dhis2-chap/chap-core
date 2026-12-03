@@ -99,6 +99,16 @@ class EvaluationSetup(BaseModel):
         Raises ValueError as `resolve` does, and if the dataset no longer gives the setup's org units.
         """
         dataset = _evaluated_dataset(dataset, self.params, self.target_column)
-        if set(dataset.locations()) != set(self.org_units):
-            raise ValueError("Dataset org units do not match the evaluation setup")
+        evaluated = set(dataset.locations())
+        expected = set(self.org_units)
+        if evaluated != expected:
+            differences = [
+                f"{label}: {sorted(org_units)}"
+                for label, org_units in (
+                    ("in the setup but not evaluated in the dataset", expected - evaluated),
+                    ("evaluated in the dataset but not in the setup", evaluated - expected),
+                )
+                if org_units
+            ]
+            raise ValueError("Dataset org units do not match the evaluation setup. " + "; ".join(differences))
         return dataset
