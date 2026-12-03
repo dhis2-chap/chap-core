@@ -217,21 +217,9 @@ def _evaluate_ensemble_core(
         data_configuration=data_configuration,
     )
 
-    # Imported lazily, as in evaluate.py, to keep the REST stack off the CLI startup path.
-    from chap_core.assessment.target_mask import check_mask_outside_evaluation_window
-    from chap_core.rest_api.db_worker_functions import validate_and_filter_dataset_for_evaluation
+    from chap_core.assessment.evaluation_setup import EvaluationSetup
 
-    check_mask_outside_evaluation_window(
-        dataset, backtest_params.n_periods, backtest_params.n_splits, backtest_params.stride
-    )
-
-    dataset = validate_and_filter_dataset_for_evaluation(
-        dataset,
-        target_name="disease_cases",
-        n_periods=backtest_params.n_periods,
-        n_splits=backtest_params.n_splits,
-        stride=backtest_params.stride,
-    )
+    dataset, _ = EvaluationSetup.resolve(dataset, backtest_params)
 
     logger.info(
         "Backtest config: n_splits=%d, n_periods=%d, stride=%d",
