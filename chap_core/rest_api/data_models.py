@@ -392,6 +392,10 @@ class ModelTemplateRead(DBModel, ModelTemplateInformation, ModelTemplateMetaData
             "null for ordinary models."
         ),
     )
+    benchmarking: bool = Field(
+        default=False,
+        description="True when the model's marketplace entry opts it in to the marketplace benchmarks.",
+    )
 
     @field_serializer("description", when_used="json")
     def translate_description(self, value: str) -> str:
@@ -430,6 +434,10 @@ class ModelTemplateFromService(DBModel):
             "Role from the model's marketplace entry. 'comparison' flags the template as a comparison model; "
             "null makes it an ordinary model. Baselines are built into chap-core and cannot be set here."
         ),
+    )
+    benchmarking: bool = Field(
+        default=False,
+        description="Whether the model's marketplace entry opts it in to the marketplace benchmarks.",
     )
 
 

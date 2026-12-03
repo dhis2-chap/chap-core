@@ -315,6 +315,8 @@ Chapkit is an external model service framework. The integration works as follows
    info and config schema) and adds the marketplace entry's verified configurations
    through `POST /v1/crud/configured-models`. It also passes the entry's `role`, so a
    model flagged `role: comparison` in the marketplace is stored as a comparison model.
+   The entry's `benchmarking` flag is passed the same way. Chap stores and returns it for
+   the benchmarking server, which runs only models that opt in; nothing in Chap acts on it.
 5. When `GET /v1/crud/model-templates` is called, `_sync_live_chapkit_services()`
    queries the orchestrator, stores a template for every registered service that has
    none under its version yet, and reports each stored template's `health_status`. It
