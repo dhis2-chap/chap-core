@@ -143,6 +143,25 @@ def test_install_sets_the_role_from_the_marketplace_entry(client, register_servi
     assert _install(client, register_service)["role"] is None
 
 
+def test_install_sets_the_benchmarking_flag_from_the_marketplace_entry(client, register_service):
+    register_service()
+    assert _test_model(client)["benchmarking"] is False
+
+    response = client.post(
+        "/v1/crud/model-templates/from-service", json={"serviceId": "test-model", "benchmarking": True}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["benchmarking"] is True
+    assert _test_model(client)["benchmarking"] is True
+    # The benchmarking server reads the flag from the configured models it can run.
+    client.post("/v1/crud/configured-models", json={"name": "default", "modelTemplateId": response.json()["id"]})
+    assert [m["benchmarking"] for m in client.get("/v1/crud/configured-models").json()] == [True]
+
+    # An entry that drops the flag opts the model out again.
+    assert _install(client, register_service)["benchmarking"] is False
+    assert [m["benchmarking"] for m in client.get("/v1/crud/configured-models").json()] == [False]
+
+
 def test_install_cannot_mark_a_model_as_baseline(client, register_service):
     register_service()
     response = client.post(

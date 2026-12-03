@@ -52,6 +52,10 @@ class ModelSpecRead(ModelSpecBase):
     target: FeatureType = Field(description="The feature type this model predicts.")
     archived: bool = Field(default=False, description="When True, the model is hidden from default pickers.")
     uses_chapkit: bool = Field(default=False, description="When True, the model is served by a chapkit REST endpoint.")
+    benchmarking: bool = Field(
+        default=False,
+        description="True when the model's marketplace entry opts it in to the marketplace benchmarks.",
+    )
     health_status: Literal["live", "revision_mismatch"] | None = Field(
         default=None,
         description=(

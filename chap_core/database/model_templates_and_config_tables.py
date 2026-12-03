@@ -5,7 +5,7 @@ from enum import Enum, StrEnum
 
 import jsonschema
 from pydantic import AliasChoices, ConfigDict
-from sqlalchemy import JSON, Column, UniqueConstraint
+from sqlalchemy import JSON, Column, UniqueConstraint, false
 from sqlalchemy import Enum as SAEnum
 from sqlmodel import Field, Relationship, SQLModel
 
@@ -190,12 +190,29 @@ class ModelTemplateDB(DBModel, ModelTemplateMetaData, ModelTemplateInformation, 
         sa_column=Column(SAEnum(ModelTemplateRole, native_enum=False, length=32), nullable=True),
         description="'baseline' or 'comparison' for reference models, null for ordinary models.",
     )
+    # CHAP stores and returns the flag for the benchmarking server; nothing in CHAP acts on it.
+    benchmarking: bool = Field(
+        default=False,
+        sa_column_kwargs={"server_default": false()},
+        description="True when the model's marketplace entry opts it in to the marketplace benchmarks.",
+    )
 
 
-# Identity and lifecycle fields. CHAP does not compare these fields for drift. The role
-# comes from the marketplace entry, not from the template source.
+# Identity and lifecycle fields. CHAP does not compare these fields for drift. The role and
+# the benchmarking flag come from the marketplace entry, not from the template source.
 _NON_CONTENT_TEMPLATE_FIELDS = frozenset(
-    {"id", "name", "version", "source_digest", "source_url", "is_live", "archived", "uses_chapkit", "role"}
+    {
+        "id",
+        "name",
+        "version",
+        "source_digest",
+        "source_url",
+        "is_live",
+        "archived",
+        "uses_chapkit",
+        "role",
+        "benchmarking",
+    }
 )
 
 
