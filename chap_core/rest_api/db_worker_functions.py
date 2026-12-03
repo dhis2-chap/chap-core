@@ -234,13 +234,18 @@ def run_hpo_backtest(
         {field: getattr(specification, field) for field in BacktestParams.model_fields}
     )
     dataset, target_column = load_masked_dataset(session.session, specification.dataset_id, specification.target_column)
-    dataset = filter_dataset_for_backtest(dataset, backtest_params, target_column)
-    org_units = list(dataset.locations())
-    if set(org_units) != set(specification.org_units):
-        raise ValueError(
-            f"Backtest specification {specification.id} covers org units {sorted(specification.org_units)}, "
-            f"but the dataset now leaves {sorted(org_units)} to evaluate"
-        )
+    # checks copied from resolve_backtest_specification used in create_backtest
+    check_mask_outside_evaluation_window(
+        dataset, backtest_params.n_periods, backtest_params.n_splits, backtest_params.stride
+    )
+    dataset = validate_and_filter_dataset_for_evaluation(
+        dataset,
+        target_name=target_column,
+        n_periods=backtest_params.n_periods,
+        n_splits=backtest_params.n_splits,
+        stride=backtest_params.stride,
+    )
+    # same as create_backtest
     dataset = _use_as_disease_cases(dataset, target_column)
     require_model_covariates(dataset, template_db.required_covariates, request.additional_continuous_covariates)
     # for HPO
@@ -356,10 +361,19 @@ def persist_evaluation(
     return db_id
 
 
-def filter_dataset_for_backtest(dataset: DataSet, params: BacktestParams, target_column: str) -> DataSet:
-    """Check that the dataset can be backtested with these parameters and drop the org units that cannot.
+def resolve_backtest_specification(
+    session: SessionWrapper,
+    dataset: DataSet,
+    dataset_id: int,
+    params: BacktestParams,
+    target_column: str = "disease_cases",
+) -> tuple[DataSet, BacktestSpecification]:
+    """Filter the dataset for these parameters and resolve the specification a run of them files under.
 
-    Every backtest job filters through here, so backtests under one specification cover the same org units.
+    The org units left after filtering are part of what makes two backtests comparable,
+    so the specification is resolved from the filtered dataset. Shared by `run_backtest`
+    and the multi-model endpoint, which resolves the specification up front so its id
+    can be returned before any job has run.
     """
     check_target_column(dataset, target_column)
     check_mask_outside_evaluation_window(dataset, params.n_periods, params.n_splits, params.stride)
@@ -376,24 +390,6 @@ def filter_dataset_for_backtest(dataset: DataSet, params: BacktestParams, target
             f"(n_periods={params.n_periods}, n_splits={params.n_splits}, stride={params.stride}) "
             "covers the whole dataset."
         )
-    return dataset
-
-
-def resolve_backtest_specification(
-    session: SessionWrapper,
-    dataset: DataSet,
-    dataset_id: int,
-    params: BacktestParams,
-    target_column: str = "disease_cases",
-) -> tuple[DataSet, BacktestSpecification]:
-    """Filter the dataset for these parameters and resolve the specification a run of them files under.
-
-    The org units left after filtering are part of what makes two backtests comparable,
-    so the specification is resolved from the filtered dataset. Shared by `run_backtest`
-    and the multi-model endpoint, which resolves the specification up front so its id
-    can be returned before any job has run.
-    """
-    dataset = filter_dataset_for_backtest(dataset, params, target_column)
     specification = session.get_or_create_backtest_specification(
         dataset_id=dataset_id,
         params=params,

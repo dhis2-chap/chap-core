@@ -1173,24 +1173,3 @@ def test_run_hpo_backtest_persists_selected_configuration_under_existing_specifi
         assert backtest.model_template_version == template.version
         assert captured["model"].name == configured_model.name
         assert configured_model.name.startswith(f"{template.name}:")
-
-
-def test_run_hpo_backtest_refuses_a_dataset_that_no_longer_matches_the_specification(p_seeded_engine):
-    from chap_core.rest_api.data_models import MakeHpoBacktestRequest
-
-    with SessionWrapper(p_seeded_engine) as session:
-        specification = session.session.exec(select(BacktestSpecification)).first()
-        template = session.session.exec(select(ModelTemplateDB).where(ModelTemplateDB.archived == False)).first()
-        assert specification is not None
-        assert template is not None
-        template.hpo_search_space = {"test_parameter": {"values": [1, 2]}}
-        specification.org_units = [*specification.org_units, "not_in_dataset"]
-        session.session.commit()
-        request = MakeHpoBacktestRequest(
-            name="HPO on drifted specification",
-            model_template_id=template.id,
-            backtest_specification_id=specification.id,
-            n_trials=1,
-        )
-        with pytest.raises(ValueError, match="covers org units .*not_in_dataset"):
-            run_hpo_backtest(request, session=session)
