@@ -33,7 +33,6 @@ from chap_core.models.builtin import BaselineNotApplicable
 from chap_core.models.external_chapkit_model import ExternalChapkitModelTemplate
 from chap_core.rest_api.data_models import BacktestCreate, MakeHpoBacktestRequest, PredictionParams
 from chap_core.rest_api.job_registry import job_function
-from chap_core.rest_api.worker_functions import WorkerConfig
 from chap_core.services.alert_service import raise_alerts_for_prediction
 from chap_core.services.dataset_validation import require_model_covariates
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
@@ -235,18 +234,13 @@ def run_hpo_backtest(
         {field: getattr(specification, field) for field in BacktestParams.model_fields}
     )
     dataset, target_column = load_masked_dataset(session.session, specification.dataset_id, specification.target_column)
-    # checks copied from resolve_backtest_specification used in create_backtest
-    check_mask_outside_evaluation_window(
-        dataset, backtest_params.n_periods, backtest_params.n_splits, backtest_params.stride
-    )
-    dataset = validate_and_filter_dataset_for_evaluation(
-        dataset,
-        target_name=target_column,
-        n_periods=backtest_params.n_periods,
-        n_splits=backtest_params.n_splits,
-        stride=backtest_params.stride,
-    )
-    # same as create_backtest
+    dataset = filter_dataset_for_backtest(dataset, backtest_params, target_column)
+    org_units = list(dataset.locations())
+    if set(org_units) != set(specification.org_units):
+        raise ValueError(
+            f"Backtest specification {specification.id} covers org units {sorted(specification.org_units)}, "
+            f"but the dataset now leaves {sorted(org_units)} to evaluate"
+        )
     dataset = _use_as_disease_cases(dataset, target_column)
     require_model_covariates(dataset, template_db.required_covariates, request.additional_continuous_covariates)
     # for HPO
@@ -362,19 +356,10 @@ def persist_evaluation(
     return db_id
 
 
-def resolve_backtest_specification(
-    session: SessionWrapper,
-    dataset: DataSet,
-    dataset_id: int,
-    params: BacktestParams,
-    target_column: str = "disease_cases",
-) -> tuple[DataSet, BacktestSpecification]:
-    """Filter the dataset for these parameters and resolve the specification a run of them files under.
+def filter_dataset_for_backtest(dataset: DataSet, params: BacktestParams, target_column: str) -> DataSet:
+    """Check that the dataset can be backtested with these parameters and drop the org units that cannot.
 
-    The org units left after filtering are part of what makes two backtests comparable,
-    so the specification is resolved from the filtered dataset. Shared by `run_backtest`
-    and the multi-model endpoint, which resolves the specification up front so its id
-    can be returned before any job has run.
+    Every backtest job filters through here, so backtests under one specification cover the same org units.
     """
     check_target_column(dataset, target_column)
     check_mask_outside_evaluation_window(dataset, params.n_periods, params.n_splits, params.stride)
@@ -391,6 +376,24 @@ def resolve_backtest_specification(
             f"(n_periods={params.n_periods}, n_splits={params.n_splits}, stride={params.stride}) "
             "covers the whole dataset."
         )
+    return dataset
+
+
+def resolve_backtest_specification(
+    session: SessionWrapper,
+    dataset: DataSet,
+    dataset_id: int,
+    params: BacktestParams,
+    target_column: str = "disease_cases",
+) -> tuple[DataSet, BacktestSpecification]:
+    """Filter the dataset for these parameters and resolve the specification a run of them files under.
+
+    The org units left after filtering are part of what makes two backtests comparable,
+    so the specification is resolved from the filtered dataset. Shared by `run_backtest`
+    and the multi-model endpoint, which resolves the specification up front so its id
+    can be returned before any job has run.
+    """
+    dataset = filter_dataset_for_backtest(dataset, params, target_column)
     specification = session.get_or_create_backtest_specification(
         dataset_id=dataset_id,
         params=params,
@@ -499,7 +502,6 @@ def harmonize_and_add_health_dataset(
     health_dataset: dict,
     name: str,
     session: SessionWrapper,
-    worker_config: WorkerConfig = WorkerConfig(),
     masked_ranges: list[MaskedRange] | None = None,
     target_column: str = "disease_cases",
 ) -> int:
@@ -522,7 +524,6 @@ def harmonize_and_add_dataset(
     name: str,
     ds_type: str,
     session: SessionWrapper,
-    worker_config: WorkerConfig = WorkerConfig(),
     data_sources: list[DataSource] | None = None,
     masked_ranges: list[MaskedRange] | None = None,
     target_column: str = "disease_cases",
@@ -553,7 +554,6 @@ def predict_pipeline_from_composite_dataset(
     dataset_create_info: DataSetCreateInfo,
     prediction_params: PredictionParams,
     session: SessionWrapper,
-    worker_config: WorkerConfig = WorkerConfig(),
     prediction_setup_id: int | None = None,
     configured_model_id: int | None = None,
 ) -> int:
@@ -590,7 +590,6 @@ def run_backtest_from_dataset(
     dataset_info: DataSetCreateInfo,
     backtest_params: BacktestParams,
     session: SessionWrapper,
-    worker_config: WorkerConfig = WorkerConfig(),
     queue_baselines: bool = False,
 ) -> int:
     ds = InMemoryDataSet.from_dict(provided_data_model_dump, create_tsdataclass(feature_names))

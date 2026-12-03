@@ -18,7 +18,6 @@ from chap_core.rest_api import db_worker_functions as wf
 from chap_core.rest_api.celery_tasks import JOB_NAME_KW, JOB_TYPE_KW, CeleryPool, add_numbers, celery_run
 from chap_core.rest_api.data_models import BacktestCreate, PredictionParams
 from chap_core.rest_api.job_registry import job_function, job_name_for, json_args, json_kwargs, resolve_job
-from chap_core.rest_api.worker_functions import WorkerConfig
 from chap_core.util import redis_available
 
 
@@ -242,7 +241,6 @@ def test_pydantic_arguments_survive_the_json_broker():
     info = BacktestCreate(name="backtest", dataset_id=1, model_id=2)
     params = PredictionParams(model_id="model", n_periods=3, future_weather_provider=DEFAULT_WEATHER_PROVIDER_ID)
     sources = [DataSource(covariate="rainfall", data_element_id="abc")]
-    config = WorkerConfig(is_test=True, failing_services=("climate",))
 
     def over_the_broker(func, *args, **kwargs):
         content_type, encoding, body = dumps(
@@ -260,11 +258,9 @@ def test_pydantic_arguments_survive_the_json_broker():
         "prediction",
         dataset_create_info={"name": "dataset", "type": "prediction"},
         prediction_params=params,
-        worker_config=config,
     )
     assert received["prediction_params"] == params
     assert received["dataset_create_info"] == DataSetCreateInfo(name="dataset", type="prediction")
-    assert received["worker_config"] == config
     masked = [MaskedRange(start="202006", end="202008", name="covid")]
     received = over_the_broker(
         wf.harmonize_and_add_dataset,
