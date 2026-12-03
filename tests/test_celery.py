@@ -237,6 +237,13 @@ def test_worker_refuses_an_unknown_job_name(monkeypatch, tmp_path):
     assert isinstance(result.result, ValueError)
 
 
+def test_job_queued_with_the_removed_worker_config_still_resolves():
+    name = job_name_for(wf.harmonize_and_add_health_dataset)
+    _, args, kwargs = resolve_job(name, ({"data_dict": {}}, "dataset"), {"worker_config": {"is_test": False}})
+    assert args == ({"data_dict": {}}, "dataset")
+    assert kwargs == {}
+
+
 def test_pydantic_arguments_survive_the_json_broker():
     info = BacktestCreate(name="backtest", dataset_id=1, model_id=2)
     params = PredictionParams(model_id="model", n_periods=3, future_weather_provider=DEFAULT_WEATHER_PROVIDER_ID)
