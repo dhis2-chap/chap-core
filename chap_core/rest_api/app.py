@@ -25,6 +25,7 @@ from chap_core.rest_api.authorization import (
     refusal_handler,
 )
 from chap_core.rest_api.common_routes import router as common_router
+from chap_core.rest_api.i18n import TranslationMiddleware
 from chap_core.rest_api.v1.rest_api import router as v1_router
 from chap_core.rest_api.v2.rest_api import router as v2_router
 from chap_core.settings import get_settings
@@ -92,6 +93,7 @@ logging.getLogger("uvicorn.access").addFilter(PrincipalLogFilter())
 # Must stay before CORSMiddleware: add_middleware inserts at the front, so this keeps CORS
 # outermost and 401 responses still carry CORS headers.
 app.add_middleware(AuthenticationMiddleware, backend=ChapTokenBackend(), on_error=on_authentication_error)
+app.add_middleware(TranslationMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
