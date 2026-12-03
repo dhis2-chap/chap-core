@@ -156,7 +156,7 @@ def test_install_and_update_register_the_model_and_preserve_settings_and_data(
     assert (
         "POST",
         "/v1/crud/model-templates/from-service",
-        {"service_id": marketplace_model["service_id"], "role": None},
+        {"service_id": marketplace_model["service_id"], "role": None, "benchmarking": False},
     ) in chap.requests
     assert [(m["name"], m["modelTemplateId"]) for m in chap.configured_models] == [
         ("monthly_climate", 1),
@@ -288,7 +288,17 @@ def test_install_passes_the_comparison_role_from_the_entry(marketplace_model, mo
     assert (
         "POST",
         "/v1/crud/model-templates/from-service",
-        {"service_id": marketplace_model["service_id"], "role": "comparison"},
+        {"service_id": marketplace_model["service_id"], "role": "comparison", "benchmarking": False},
+    ) in model_deployment.chap.requests
+
+
+def test_install_passes_the_benchmarking_flag_from_the_entry(marketplace_model, model_deployment):
+    marketplace_model["benchmarking"] = True
+    install(marketplace_model["id"])
+    assert (
+        "POST",
+        "/v1/crud/model-templates/from-service",
+        {"service_id": marketplace_model["service_id"], "role": None, "benchmarking": True},
     ) in model_deployment.chap.requests
 
 
@@ -509,6 +519,20 @@ def test_update_all_updates_only_models_whose_stable_version_changed(marketplace
     ]
     assert service["image"].endswith(":sha-aaaaaaa@sha256:" + "a" * 64) and service["x-chap-version"] == "0.2.0"
     assert [(t["version"], t["isLive"]) for t in chap.templates] == [("0.1.0", False), ("0.2.0", True)]
+
+
+def test_update_all_stores_a_changed_benchmarking_flag_without_a_new_version(marketplace_model, model_deployment):
+    install(marketplace_model["id"])
+    calls = model_deployment.runner.call_count
+    marketplace_model["benchmarking"] = True
+    update_all()
+    # Nothing is redeployed; only the flag of the entry is stored again.
+    assert model_deployment.runner.call_count == calls
+    assert model_deployment.chap.requests[-1] == (
+        "POST",
+        "/v1/crud/model-templates/from-service",
+        {"service_id": marketplace_model["service_id"], "role": None, "benchmarking": True},
+    )
 
 
 def test_update_all_moves_a_tag_only_install_to_the_digest_pin(marketplace_model, model_deployment):

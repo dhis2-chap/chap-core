@@ -130,6 +130,8 @@ def update_all(
     Runs the same update as ``update`` for each installed model from the marketplace whose
     stable version or image pin differs from the installed one. Custom models, models installed from
     another registry and models without a verified stable version are left as they are.
+    A model already on its stable version only gets the role and benchmarking flag of its
+    marketplace entry stored again, since an entry can change them without a new version.
     Fails at the end if any model could not be updated; the others stay updated.
     """
     from chap_core.services.chap_api import ChapApi
@@ -157,6 +159,12 @@ def update_all(
                 # is redeployed so it runs by the verified digest.
                 if service.get("x-chap-version") == pin.version and service.get("image") == pin.image:
                     logger.info("Skipping %s: already on the stable version %s.", entry.id, pin.version)
+                    # An entry can change its role or benchmarking flag without a new version.
+                    try:
+                        api.create_model_template_from_service(entry.service_id, entry.role, entry.benchmarking)
+                    except DEPLOYMENT_ERRORS as error:
+                        logger.error("Could not update the marketplace flags of %s: %s", entry.id, error)
+                        failed.append(entry.id)
                     continue
                 try:
                     _deploy(api, entry.id, compose_file, None, accept_risk, platform, updating=True)
@@ -378,7 +386,11 @@ def _register_service(
                 "report the commit they were built from."
             )
         time.sleep(2)
-    template = api.create_model_template_from_service(registered[0]["id"], None if pin is None else pin.entry.role)
+    template = api.create_model_template_from_service(
+        registered[0]["id"],
+        None if pin is None else pin.entry.role,
+        False if pin is None else pin.entry.benchmarking,
+    )
     if pin is None:
         requests = [{"name": "default", "model_template_id": template["id"], "user_option_values": {}}]
     else:

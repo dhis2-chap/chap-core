@@ -45,6 +45,7 @@ _COLUMNS_ADDED_BY_MIGRATIONS = [
     ("modeltemplatedb", "source_digest"),
     ("modeltemplatedb", "is_live"),
     ("modeltemplatedb", "role"),
+    ("modeltemplatedb", "benchmarking"),
     ("configuredmodeldb", "configuration_digest"),
     ("configuredmodeldb", "is_live"),
     ("prediction", "prediction_setup_id"),
