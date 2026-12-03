@@ -115,10 +115,10 @@ def test_eval_cli_parses_hpo_options_and_passes_optimizer_to_evaluation(
     import chap_core.assessment.eval_tracking as tracking_module
     import chap_core.assessment.evaluation as evaluation_module
     import chap_core.assessment.evaluation_metadata as evaluation_metadata_module
+    import chap_core.assessment.evaluation_setup as evaluation_setup_module
     import chap_core.cli_endpoints.evaluate as evaluate_module
     import chap_core.log_config as log_config_module
     import chap_core.models.model_template as model_template_module
-    import chap_core.rest_api.db_worker_functions as db_worker_module
 
     search_space_file = tmp_path / "search-space.yaml"
     search_space_file.write_text("x:\n  values: [1, 2]\n", encoding="utf-8")
@@ -136,9 +136,9 @@ def test_eval_cli_parses_hpo_options_and_passes_optimizer_to_evaluation(
     dataset = MagicMock(name="dataset")
     monkeypatch.setattr(evaluate_module, "load_dataset_from_csv", lambda *args, **kwargs: dataset)
     monkeypatch.setattr(
-        db_worker_module,
-        "validate_and_filter_dataset_for_evaluation",
-        lambda value, **kwargs: value,
+        evaluation_setup_module.EvaluationSetup,
+        "resolve",
+        lambda value, *args: (value, None),
     )
     monkeypatch.setattr(evaluate_module, "get_configuration", lambda _: None)
     monkeypatch.setattr(evaluate_module, "warn_unused_covariates", lambda *args, **kwargs: None)

@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, SQLModel, col, create_engine, select
 from sqlmodel.sql.expression import SelectOfScalar
 
-from chap_core.api_types import BacktestParams
+from chap_core.assessment.evaluation_setup import EvaluationSetup
 from chap_core.database.base_tables import utc_now
 from chap_core.log_config import is_debug_mode
 from chap_core.models.builtin import BUILTIN_SOURCE_PREFIX
@@ -740,17 +740,15 @@ class SessionWrapper:
         else:
             self.session.flush()
 
-    def get_or_create_backtest_specification(
-        self, dataset_id: int, params: BacktestParams, org_units: list[str], target_column: str = "disease_cases"
-    ) -> BacktestSpecification:
-        """Resolve the single specification row for these parameters, creating it if it is new.
+    def get_or_create_backtest_specification(self, dataset_id: int, setup: EvaluationSetup) -> BacktestSpecification:
+        """Resolve the single specification row for this setup on the dataset, creating it if it is new.
 
         Specifications are deduplicated so that backtests sharing one are comparable.
         Concurrent backtest jobs can reach this at the same time, so losing the race on
         the unique constraint is expected and re-reads the winner's row rather than
         failing the backtest.
         """
-        params_by_name = {**params.model_dump(), "target_column": target_column}
+        params_by_name = {**setup.params.model_dump(), "target_column": setup.target_column}
 
         def existing() -> BacktestSpecification | None:
             query = select(BacktestSpecification).where(BacktestSpecification.dataset_id == dataset_id)
@@ -762,7 +760,7 @@ class SessionWrapper:
         if found is not None:
             return found
 
-        specification = BacktestSpecification(dataset_id=dataset_id, org_units=org_units, **params_by_name)
+        specification = BacktestSpecification(dataset_id=dataset_id, org_units=setup.org_units, **params_by_name)
         self.session.add(specification)
         try:
             self.session.commit()
