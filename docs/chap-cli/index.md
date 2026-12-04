@@ -19,6 +19,7 @@ To set up a model and dataset once and then run `chap eval` without options, cre
 - [Setup](chap-core-cli-setup.md) - How to install and configure the CLI
 - [Evaluation Workflow](evaluation-workflow.md) - Complete guide to evaluating and comparing models
 - [Chap Projects](projects.md) - Keep a model, dataset and settings in a directory and run `chap eval` without options
+- [Benchmarks](benchmarks.md) - Compare models on one dataset with the same backtest parameters
 
 ## Command Reference
 
