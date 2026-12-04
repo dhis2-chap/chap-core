@@ -10,14 +10,21 @@ name: Sync terminology
 # request has been open for more than 7 days, so a sync that has stopped is
 # noticed.
 #
-# All branches require signed commits, so the commit is made through the GitHub
-# API, which signs it, and not with git in the runner.
+# Two tokens, because each can do what the other cannot:
 #
-# Token: the secret TERMINOLOGY_SYNC_TOKEN, with write access to contents and
-# pull requests in this repo. The default token is the fallback, but a pull
-# request opened with it does not start CI (closing and reopening it does), and
-# it can open one only if the repo setting "Allow GitHub Actions to create and
-# approve pull requests" is on.
+# - The commit is made through the GitHub API with the default token. All
+#   branches require signed commits, and GitHub signs a commit made through the
+#   API only for the default token or a GitHub App, not for a personal token.
+#   A pull request with an unsigned commit cannot be merged to master.
+# - The pull request is opened with the secret TERMINOLOGY_SYNC_TOKEN, which
+#   needs write access to pull requests in this repo. What the default token
+#   does starts no workflow, so a pull request opened with it gets no CI, and
+#   it can open one only if the repo setting "Allow GitHub Actions to create
+#   and approve pull requests" is on. The default token is the fallback when
+#   the secret is missing.
+#
+# A commit added to an open sync pull request starts no CI either, for the same
+# reason, so the pull request is closed and reopened, which does.
 on:
   schedule:
     # Off the full hour because GitHub delays scheduled runs that start on the hour.
@@ -60,6 +67,7 @@ jobs:
       - name: Put a changed copy on the sync branch and open a pull request
         env:
           GH_TOKEN: ${{ secrets.TERMINOLOGY_SYNC_TOKEN || github.token }}
+          COMMIT_TOKEN: ${{ github.token }}
           PR_BODY: |
             ## Summary
 
@@ -83,8 +91,8 @@ jobs:
             --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
           if [ -z "$pr" ]; then
             # Start the branch from master. One left over from a closed pull request is removed first.
-            gh api -X DELETE "repos/$repo/git/refs/heads/$BRANCH" --silent 2>/dev/null || true
-            gh api "repos/$repo/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$(git rev-parse HEAD)" --silent
+            GH_TOKEN="$COMMIT_TOKEN" gh api -X DELETE "repos/$repo/git/refs/heads/$BRANCH" --silent 2>/dev/null || true
+            GH_TOKEN="$COMMIT_TOKEN" gh api "repos/$repo/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$(git rev-parse HEAD)" --silent
           fi
           # The API needs the sha of the file it replaces.
           branch_blob=$(gh api "repos/$repo/contents/$COPY?ref=$BRANCH" --jq .sha)
@@ -98,8 +106,13 @@ jobs:
               --arg sha "$branch_blob" \
               --rawfile content <(base64 -w0 "$COPY") \
               '{message: $message, branch: $branch, sha: $sha, content: $content}' |
-              gh api -X PUT "repos/$repo/contents/$COPY" --input - --silent
+              GH_TOKEN="$COMMIT_TOKEN" gh api -X PUT "repos/$repo/contents/$COPY" --input - --silent
             echo "Committed the new copy to $BRANCH."
+            if [ -n "$pr" ]; then
+              # The commit started no CI on the open pull request. Reopening it does.
+              gh pr close "$pr" --repo "$repo"
+              gh pr reopen "$pr" --repo "$repo"
+            fi
           fi
           if [ -z "$pr" ]; then
             gh pr create --repo "$repo" --base master --head "$BRANCH" \
