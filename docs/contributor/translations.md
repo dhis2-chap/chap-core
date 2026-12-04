@@ -16,8 +16,8 @@ metadata is translated during response serialization; stored values, model
 versions, IDs, configuration names and scores stay unchanged. Text supplied by
 external models is translated only when the catalog contains its exact source
 string. User data, error messages and worker logs are not translated. CLI
-commands and workers default to English. French translations are tracked in
-[CLIM-1895](https://dhis2.atlassian.net/browse/CLIM-1895).
+commands and workers default to English. Chap ships French (`fr`) and Portuguese
+(`pt`) catalogs; `pt_BR` users get the `pt` text through the base-language fallback.
 
 ## Adding strings
 
