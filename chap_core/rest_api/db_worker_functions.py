@@ -33,7 +33,6 @@ from chap_core.models.builtin import BaselineNotApplicable
 from chap_core.models.external_chapkit_model import ExternalChapkitModelTemplate
 from chap_core.rest_api.data_models import BacktestCreate, MakeHpoBacktestRequest, PredictionParams
 from chap_core.rest_api.job_registry import job_function
-from chap_core.rest_api.worker_functions import WorkerConfig
 from chap_core.services.alert_service import raise_alerts_for_prediction
 from chap_core.services.dataset_validation import require_model_covariates
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
@@ -443,7 +442,6 @@ def harmonize_and_add_health_dataset(
     health_dataset: dict,
     name: str,
     session: SessionWrapper,
-    worker_config: WorkerConfig = WorkerConfig(),
     masked_ranges: list[MaskedRange] | None = None,
     target_column: str = "disease_cases",
 ) -> int:
@@ -466,7 +464,6 @@ def harmonize_and_add_dataset(
     name: str,
     ds_type: str,
     session: SessionWrapper,
-    worker_config: WorkerConfig = WorkerConfig(),
     data_sources: list[DataSource] | None = None,
     masked_ranges: list[MaskedRange] | None = None,
     target_column: str = "disease_cases",
@@ -497,7 +494,6 @@ def predict_pipeline_from_composite_dataset(
     dataset_create_info: DataSetCreateInfo,
     prediction_params: PredictionParams,
     session: SessionWrapper,
-    worker_config: WorkerConfig = WorkerConfig(),
     prediction_setup_id: int | None = None,
     configured_model_id: int | None = None,
 ) -> int:
@@ -534,7 +530,6 @@ def run_backtest_from_dataset(
     dataset_info: DataSetCreateInfo,
     backtest_params: BacktestParams,
     session: SessionWrapper,
-    worker_config: WorkerConfig = WorkerConfig(),
     queue_baselines: bool = False,
 ) -> int:
     ds = InMemoryDataSet.from_dict(provided_data_model_dump, create_tsdataclass(feature_names))

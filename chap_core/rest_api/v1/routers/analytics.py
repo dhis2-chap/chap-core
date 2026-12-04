@@ -85,7 +85,6 @@ from .dependencies import (
     get_job_model,
     get_job_request,
     get_session,
-    get_settings,
     get_settings_manager,
     model_job_metadata,
     reject_mask_indicator_input,
@@ -113,7 +112,6 @@ def make_dataset(
     dry_run: bool = Query(
         False, description="If True, only run validation and do not import the dataset", alias="dryRun"
     ),
-    worker_settings=Depends(get_settings),
 ):
     """Persist observations (with polygons) as a named dataset you can reuse across backtests and predictions.
 
@@ -130,12 +128,10 @@ def make_dataset(
     ``maskedRanges`` deletes data: ``disease_cases`` inside the ranges is stored as empty
     and the submitted values are not kept. They cannot be recovered or unmasked later.
     """
-    return import_dataset(request, original_request, dry_run, worker_settings)
+    return import_dataset(request, original_request, dry_run)
 
 
-def import_dataset(
-    request: DatasetMakeRequest, original_request: dict, dry_run: bool, worker_settings
-) -> ImportSummaryResponse:
+def import_dataset(request: DatasetMakeRequest, original_request: dict, dry_run: bool) -> ImportSummaryResponse:
     """Validate the observations and polygons, then queue the import unless this is a dry run.
 
     Shared by make-dataset and the file upload, so both validate, reject and store the same way.
@@ -157,7 +153,6 @@ def import_dataset(
         data_sources=request.data_sources,
         masked_ranges=request.masked_ranges,
         target_column=request.target_column,
-        worker_config=worker_settings,
         **{
             JOB_REQUEST_KW: original_request,
             JOB_TYPE_KW: JobType.DATASET,
@@ -777,7 +772,6 @@ def make_prediction(
     request: MakePredictionRequest,
     http_request: Request,
     original_request: dict = Depends(get_job_request),
-    worker_settings=Depends(get_settings),
     session: Session = Depends(get_session),
     settings_manager: SettingsManager = Depends(get_settings_manager),
 ):
@@ -822,7 +816,6 @@ def make_prediction(
         dataset_create_info=dataset_info,
         prediction_params=prediction_params,
         configured_model_id=model.id,
-        worker_config=worker_settings,
         **{
             JOB_REQUEST_KW: original_request,
             JOB_TYPE_KW: JobType.PREDICTION,
@@ -1125,7 +1118,6 @@ def create_backtest_with_data(
     dry_run: bool = Query(
         False, description="If True, only run validation and do not create a backtest", alias="dryRun"
     ),
-    worker_settings=Depends(get_settings),
     session: Session = Depends(get_session),
     settings_manager: SettingsManager = Depends(get_settings_manager),
 ):
@@ -1180,7 +1172,6 @@ def create_backtest_with_data(
         backtest_name=request.name,
         model_id=model.id,
         backtest_params=bt_params,
-        worker_config=worker_settings,
         queue_baselines=True,
         **{
             JOB_REQUEST_KW: original_request,
