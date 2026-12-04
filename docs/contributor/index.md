@@ -15,7 +15,7 @@ This section provides documentation for contributors to the Chap platform.
 
 ## Understanding the Codebase
 - [Code Overview](code_overview.md) - Architecture and code structure
-- [Vocabulary](vocabulary.md) - Domain-specific terminology
+- [Code Vocabulary](vocabulary.md) - Names in the code, and how they map to the team's terminology
 
 ## Development
 - [Testing](testing.md) - How to write and run tests
