@@ -20,6 +20,15 @@ from chap_core.assessment.forecast_cells import ForecastCells
 from chap_core.i18n import gettext
 
 
+def log1p_samples(samples: np.ndarray) -> np.ndarray:
+    """log1p of forecast samples, with negative samples counted as 0.
+
+    Cases cannot be negative, and log1p is undefined at -1 and below. Without the cap a
+    forecast with such a sample would get a NaN score and silently drop out of the mean.
+    """
+    return np.asarray(np.log1p(np.maximum(samples, 0.0)))
+
+
 class AggregationOp(StrEnum):
     """
     Enum for aggregation operations.
