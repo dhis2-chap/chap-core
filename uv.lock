@@ -3907,11 +3907,11 @@ wheels = [
 
 [[package]]
 name = "types-psycopg2"
-version = "2.9.21.20260518"
+version = "2.9.21.20261204"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3e/46/61f27369bd1426ea718f759249a5160463522ace6325bcfcbb846305646d/types_psycopg2-2.9.21.20260518.tar.gz", hash = "sha256:8b1f80d90d6799a4fcdac12198b382a8feee9ed4340d5f69b56fc5ffa0644143", size = 27241, upload-time = "2026-05-18T06:01:42.167Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1a/65/29cd9131d1ff500db882691f942d38dcf0f4791b828f6aaa8d2b4aef5c97/types_psycopg2-2.9.21.20261204.tar.gz", hash = "sha256:311fc063394d988539d6149b0ae431ca36f583ceed00aec0c197a6bb7b093fe2", size = 28090, upload-time = "2026-12-04T02:37:35.294Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/aa/87/41f48317ec5fea2cc9e881547600f40bcf9021f2b63183d9b0705d0aa72b/types_psycopg2-2.9.21.20260518-py3-none-any.whl", hash = "sha256:2fd728a4fa3860db0a4a9813e5f49c30ed329b3d2e60e73530d9db01b2b98420", size = 24955, upload-time = "2026-05-18T06:01:40.764Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/20/5498fcc1417a98e677b5be6aa76fdb531099ad2d0a28f67959cb1993763e/types_psycopg2-2.9.21.20261204-py3-none-any.whl", hash = "sha256:c5706c9ea0e8615e59d45ac7c80351c501ea239cb291bcdf269757af7e2a5cd6", size = 25086, upload-time = "2026-12-04T02:37:34.446Z" },
 ]
 
 [[package]]
