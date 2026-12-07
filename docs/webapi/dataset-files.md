@@ -55,7 +55,9 @@ also be given with `--data-configuration`.
 The files are read with the same checks and limits as an upload (see the limits below), so a
 dataset that works on the command line can also be uploaded. As for an upload, the spellings of a
 period are read as the same period, missing periods are left empty, and gaps in `population` are
-interpolated. A file over a limit is refused with
+interpolated. A CSV dataset on the command line is read as before, without these steps: mixed
+period spellings and missing periods are errors, and gaps in `population` reach the model as
+empty values. A file over a limit is refused with
 an error that says which limit. A CSV file of the same data has no such limit.
 
 An upload leaves out the locations it cannot use, such as a location with missing covariate
