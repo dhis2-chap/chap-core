@@ -107,7 +107,7 @@ For each candidate it:
 4. calculates the selected metric,
 5. returns the metric value.
 
-The default metric is `rmse`.
+The default metric is `crps_log1p`.
 
 The optimization direction is derived from the metric, allowing metrics that should either be minimized or maximized.
 

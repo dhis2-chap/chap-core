@@ -23,7 +23,7 @@ class Objective:
 
         self.model_template = model_template
         self.backtest_params = backtest_params
-        self.metric = metric or "rmse"
+        self.metric = metric or "crps_log1p"
         self.direction = get_optimization_direction(self.metric)
         self.historical_context_years = historical_context_years
         self.eval_output_dir = eval_output_dir
