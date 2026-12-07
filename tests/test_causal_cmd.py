@@ -220,3 +220,11 @@ def test_validation_no_differences_across_integer_and_decimal_columns(tmp_path, 
     original_csv, cf_csv = _write_csvs(tmp_path, original, cf)
     with pytest.raises(ValueError, match="No differences"):
         _call_causal_cmd(tmp_path, original_csv, cf_csv)
+
+
+def test_validation_compares_text_counterfactual_columns(tmp_path, make_test_df):
+    original = make_test_df(["A"], ["2022-01", "2022-02"])
+    original["intervention"] = ["no", "no"]
+    original_csv, cf_csv = _write_csvs(tmp_path, original, original.copy())
+    with pytest.raises(ValueError, match="No differences"):
+        _call_causal_cmd(tmp_path, original_csv, cf_csv, columns=["intervention"])

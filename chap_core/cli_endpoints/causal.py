@@ -54,12 +54,20 @@ def _validate_datasets(original_df: pd.DataFrame, cf_df: pd.DataFrame, counterfa
             raise ValueError(f"Column '{col}' not found in counterfactual dataset.")
 
     key = ["location", "time_period"]
-    # Compare values, not dtypes: a CSV may read a column as integers where Parquet has decimals.
-    original_aligned = original_df.set_index(key)[counterfactual_columns].sort_index().astype(float)
-    cf_aligned = cf_df.set_index(key)[counterfactual_columns].sort_index().astype(float)
-    identical_cols = [col for col in counterfactual_columns if original_aligned[col].equals(cf_aligned[col])]
+    original_aligned = original_df.set_index(key)[counterfactual_columns].sort_index()
+    cf_aligned = cf_df.set_index(key)[counterfactual_columns].sort_index()
+    identical_cols = [col for col in counterfactual_columns if _same_values(original_aligned[col], cf_aligned[col])]
     if identical_cols:
         raise ValueError(f"No differences found in counterfactual columns: {identical_cols}")
+
+
+def _same_values(original: pd.Series, counterfactual: pd.Series) -> bool:
+    """Compare values, not dtypes: a CSV may read a column as integers where Parquet has decimals."""
+    from pandas.api.types import is_numeric_dtype
+
+    if is_numeric_dtype(original) and is_numeric_dtype(counterfactual):
+        return original.astype(float).equals(counterfactual.astype(float))
+    return original.equals(counterfactual)
 
 
 def causal_cmd(
