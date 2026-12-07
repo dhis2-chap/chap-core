@@ -7,6 +7,7 @@ import pytest
 from chap_core.api_types import BacktestParams
 from chap_core.assessment.evaluation_metadata import EvaluatedModel
 from chap_core.database.model_templates_and_config_tables import ModelConfiguration
+from chap_core.database.settings import DEFAULT_METRIC_ORDER
 from chap_core.hpo.objective import Objective
 
 
@@ -39,8 +40,8 @@ def patch_runtime_dependencies(
     return evaluation, create_mock, calculate_metrics_mock
 
 
-def test_objective_defaults_to_crps_log1p_and_minimize_direction() -> None:
-    """The default objective metric is CRPS (log1p) and uses CHAP's registered optimization direction."""
+def test_objective_defaults_to_the_standard_metric_and_minimize_direction() -> None:
+    """The default objective metric is the first of the default metric order, with its registered direction."""
     template, _, _ = make_template()
 
     objective = Objective(
@@ -48,7 +49,7 @@ def test_objective_defaults_to_crps_log1p_and_minimize_direction() -> None:
         backtest_params=BacktestParams(n_periods=2, n_splits=3, stride=1),
     )
 
-    assert objective.metric == "crps_log1p"
+    assert objective.metric == DEFAULT_METRIC_ORDER[0] == "crps_log1p"
     assert objective.direction.value == "minimize"
 
 

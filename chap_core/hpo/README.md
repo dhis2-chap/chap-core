@@ -107,7 +107,7 @@ For each candidate it:
 4. calculates the selected metric,
 5. returns the metric value.
 
-The default metric is `crps_log1p`.
+The default metric is the first metric in the settings' `metric_sort_order` that can be an HPO objective, which is `crps_log1p` unless an admin changed the order. The CLI has no stored settings and uses the code default of that order.
 
 The optimization direction is derived from the metric, allowing metrics that should either be minimized or maximized.
 

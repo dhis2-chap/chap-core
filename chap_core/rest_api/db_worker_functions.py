@@ -25,6 +25,7 @@ from chap_core.database.dataset_manager import DataSetManager
 from chap_core.database.dataset_tables import DataSetCreateInfo, DataSource, MaskedRange
 from chap_core.database.hpo_tables import HpoRunDB
 from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelConfiguration
+from chap_core.database.settings import SettingsManager
 from chap_core.database.tables import BacktestSpecification, PredictionSetup
 from chap_core.datatypes import HealthPopulationData, create_tsdataclass
 from chap_core.hpo.factory import create_hpo_estimator  # should be moved to hpo package
@@ -224,6 +225,7 @@ def run_hpo_backtest(
             backtest_params=backtest_params,
             options=EstimatorOptions(
                 mode=EstimatorMode.HPO,
+                metric=SettingsManager(session.session).get().hpo_metric(),
                 max_trials=request.n_trials,
             ),
         )
