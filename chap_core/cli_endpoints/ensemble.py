@@ -78,7 +78,7 @@ def _load_dataset(
             column_mapping = json.load(f)
 
     # dataset_csv may be a local path or a URL; resolve_csv_path downloads the CSV
-    # and any companion .geojson, matching how `chap evaluate` loads its dataset.
+    # and any companion .geojson, matching how `chap eval` loads its dataset.
     csv_path, url_geojson_path = resolve_csv_path(dataset_csv)
     geojson = polygons_json or url_geojson_path or discover_geojson(csv_path)
     return load_dataset_from_csv(csv_path, geojson, column_mapping, load_data_configuration(data_configuration))
@@ -144,7 +144,7 @@ def _prepare_base_template(
     dataset: DataSet[Any],
     n_periods: int,
 ) -> TemplateWithConfig:
-    """Apply the per-model checks ``chap evaluate`` applies, then bind template to config.
+    """Apply the per-model checks ``chap eval`` applies, then bind template to config.
 
     Without these a base model capped at fewer periods than the backtest horizon is
     silently asked for too many, and its short prediction frame either drops rows from

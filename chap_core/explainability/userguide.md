@@ -47,7 +47,7 @@ When training the surrogate model, you want to weight the training dataset accor
 
 #### Prerequisites
 
-A trained model run directory is required. This is the timestamped directory created under `runs/` after running `chap evaluate` or `chap backtest` (e.g. `runs/minimalist_example_lag/2026-04-10_12-59-28_de080a0e`). The directory must contain both the `MLproject` file and a trained `model` file.
+A trained model run directory is required. This is the timestamped directory created under `runs/` after running `chap eval` (e.g. `runs/minimalist_example_lag/2026-04-10_12-59-28_de080a0e`). The directory must contain both the `MLproject` file and a trained `model` file.
 
 #### Running LIME
 
