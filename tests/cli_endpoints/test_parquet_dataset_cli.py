@@ -216,13 +216,14 @@ def test_a_mapping_that_touches_the_target_column_is_an_error(laos_dataset_files
         load_dataset_from_csv(observations, None, column_mapping=mapping)
 
 
-def test_causal_reads_parquet_datasets(laos_dataset_files, tmp_path):
-    import shutil
-
+def test_causal_compares_a_parquet_dataset_with_a_csv_counterfactual(laos_dataset_files, tmp_path):
     from chap_core.cli_endpoints.causal import causal_cmd
 
+    import pyarrow.parquet as pq
+
     observations = laos_dataset_files()
-    counterfactual = shutil.copy(observations, tmp_path / "counterfactual.parquet")
+    counterfactual = tmp_path / "counterfactual.csv"
+    pq.read_table(observations).to_pandas().to_csv(counterfactual, index=False)
     with pytest.raises(ValueError, match="No differences"):
         causal_cmd(
             model_name="nonexistent",

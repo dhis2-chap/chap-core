@@ -39,6 +39,9 @@ def _validate_datasets(original_df: pd.DataFrame, cf_df: pd.DataFrame, counterfa
     - Every column listed in counterfactual_columns is present in both datasets.
     - At least one value differs in each listed column between the two datasets.
     """
+    # A CSV reader turns a period such as 201001 into a number, while Parquet keeps it as text.
+    original_df = original_df.astype({"location": str, "time_period": str})
+    cf_df = cf_df.astype({"location": str, "time_period": str})
     original_periods = set(zip(original_df["location"], original_df["time_period"], strict=False))
     cf_periods = set(zip(cf_df["location"], cf_df["time_period"], strict=False))
     if original_periods != cf_periods:
