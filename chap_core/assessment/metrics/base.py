@@ -2,6 +2,7 @@
 Base classes for all metrics.
 """
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,13 +20,21 @@ from chap_core.assessment.flat_representations import (
 from chap_core.assessment.forecast_cells import ForecastCells
 from chap_core.i18n import gettext
 
+logger = logging.getLogger(__name__)
+
 
 def log1p_samples(samples: np.ndarray) -> np.ndarray:
-    """log1p of forecast samples, with negative samples counted as 0.
+    """log1p of forecast samples, with negative samples counted as 0 and a warning logged.
 
     Cases cannot be negative, and log1p is undefined at -1 and below. Without the cap a
     forecast with such a sample would get a NaN score and silently drop out of the mean.
+    NaN samples are not handled here: they still give a NaN score.
     """
+    n_negative = int(np.count_nonzero(samples < 0))
+    if n_negative:
+        logger.warning(
+            "%d/%d forecast samples were negative; counting them as 0 before log1p", n_negative, np.size(samples)
+        )
     return np.asarray(np.log1p(np.maximum(samples, 0.0)))
 
 
