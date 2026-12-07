@@ -150,6 +150,8 @@ def test_search_space_errors_reports_unknown_options_and_values_outside_the_sche
     """Every candidate value and both range bounds are checked against the option the parameter tunes."""
     user_options = {
         "depth": {"type": "integer", "minimum": 1},
+        "optional_depth": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "nullable_depth": {"type": ["integer", "null"]},
         "rate": {"type": "number"},
         "solver": {"enum": ["adam", "sgd"]},
     }
@@ -157,9 +159,10 @@ def test_search_space_errors_reports_unknown_options_and_values_outside_the_sche
     invalid = {"depth": Int(0, 10), "rate": [0.1, "fast"], "solver": ["adam", "lbfgs"], "typo": [1, 2]}
 
     assert search_space_errors(valid, user_options) == []
-    assert search_space_errors({"depth": Float(1, 10)}, user_options) == [
-        "depth: a float range cannot tune an integer option"
-    ]
+    for name in ("depth", "optional_depth", "nullable_depth"):
+        assert search_space_errors({name: Float(1, 10)}, user_options) == [
+            f"{name}: a float range cannot tune an integer option"
+        ]
     errors = search_space_errors(invalid, user_options)
     assert [error.split(":")[0] for error in errors] == ["depth", "rate", "solver", "typo"]
     assert errors[-1] == "typo: not an option of this model"

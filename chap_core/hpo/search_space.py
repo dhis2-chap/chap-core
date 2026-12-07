@@ -80,6 +80,15 @@ def search_space_from_config(config: dict) -> dict[str, Any]:
     return space
 
 
+def _is_integer_option(schema: dict) -> bool:
+    """Whether an option takes only integers, allowing null, as ``Optional[int]`` schemas do."""
+    types: set = set()
+    for part in [schema, *schema.get("anyOf", [])]:
+        type_ = part.get("type")
+        types.update(type_ if isinstance(type_, list) else [type_])
+    return types - {None, "null"} == {"integer"}
+
+
 def search_space_errors(search_space: dict[str, Any], user_options: dict | None) -> list[str]:
     """What is wrong with a parsed search space for a model declaring ``user_options``.
 
@@ -91,7 +100,7 @@ def search_space_errors(search_space: dict[str, Any], user_options: dict | None)
     user_options = user_options or {}
     errors: list[str] = []
     for name, spec in search_space.items():
-        if isinstance(spec, Float) and user_options.get(name, {}).get("type") == "integer":
+        if isinstance(spec, Float) and _is_integer_option(user_options.get(name, {})):
             errors.append(f"{name}: a float range cannot tune an integer option")
             continue
         candidates = spec if isinstance(spec, list) else [spec.low, spec.high]
