@@ -59,6 +59,7 @@ COPY ./.python-version .python-version
 COPY ./chap_core ./chap_core
 COPY ./config ./config
 COPY ./README.md .
+COPY ./LICENSE .
 
 # Install only production dependencies
 RUN --mount=type=cache,target=/root/.cache/uv \
