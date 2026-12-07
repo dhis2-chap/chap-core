@@ -45,3 +45,21 @@ def test_resolve_csv_path_url_with_geojson(tmp_path):
 
     assert path == csv_file
     assert geojson == geojson_file
+
+
+def test_resolve_csv_path_parquet_url_keeps_the_query_for_locations(tmp_path):
+    observations = tmp_path / "observations.parquet"
+    observations.write_bytes(b"PAR1")
+    locations = tmp_path / "locations.parquet"
+    locations.write_bytes(b"PAR1")
+    requested = []
+
+    def mock_retrieve(url, **kwargs):
+        requested.append(url)
+        return str(observations if "observations" in url else locations)
+
+    with patch("pooch.retrieve", side_effect=mock_retrieve):
+        path, found = resolve_csv_path("https://example.com/d/observations.parquet?token=abc")
+
+    assert (path, found) == (observations, locations)
+    assert requested[1] == "https://example.com/d/locations.parquet?token=abc"

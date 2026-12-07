@@ -177,8 +177,10 @@ def resolve_csv_path(dataset_csv: str | Path) -> tuple[Path, Path | None]:
     local_path = Path(pooch.retrieve(dataset_csv, known_hash=None))
 
     if is_parquet_file(local_path):
-        base, _, name = dataset_csv.partition("?")[0].rpartition("/")
-        candidates = [f"{base}/{candidate}" for candidate in locations_file_names(name)]
+        # Keep the query string, as the CSV branch does, for URLs that carry a token in it.
+        path, separator, query = dataset_csv.partition("?")
+        base, _, name = path.rpartition("/")
+        candidates = [f"{base}/{candidate}{separator}{query}" for candidate in locations_file_names(name)]
     else:
         candidates = [dataset_csv.replace(".csv", ".geojson")]
     for url in candidates:

@@ -54,8 +54,9 @@ def _validate_datasets(original_df: pd.DataFrame, cf_df: pd.DataFrame, counterfa
             raise ValueError(f"Column '{col}' not found in counterfactual dataset.")
 
     key = ["location", "time_period"]
-    original_aligned = original_df.set_index(key)[counterfactual_columns].sort_index()
-    cf_aligned = cf_df.set_index(key)[counterfactual_columns].sort_index()
+    # Compare values, not dtypes: a CSV may read a column as integers where Parquet has decimals.
+    original_aligned = original_df.set_index(key)[counterfactual_columns].sort_index().astype(float)
+    cf_aligned = cf_df.set_index(key)[counterfactual_columns].sort_index().astype(float)
     identical_cols = [col for col in counterfactual_columns if original_aligned[col].equals(cf_aligned[col])]
     if identical_cols:
         raise ValueError(f"No differences found in counterfactual columns: {identical_cols}")
