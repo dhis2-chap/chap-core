@@ -205,3 +205,30 @@ def test_a_csv_reads_a_geoparquet_locations_file_given_with_locations(laos_csv, 
     locations = laos_dataset_files().with_name("laos_locations.parquet")
     validate_cmd(dataset_csv=str(laos_csv), locations=locations)
     assert "Validation passed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mapping", [{"disease_cases": "rainfall"}, {"incidence": "cases"}, {"cases": "rainfall"}])
+def test_a_mapping_that_touches_the_target_column_is_an_error(laos_dataset_files, mapping):
+    observations = laos_dataset_files(
+        DatasetFileMetadata(dataset=DatasetInfo(target_column="cases")), rename={"disease_cases": "cases"}
+    )
+    with pytest.raises(ValueError, match="target column 'cases'.*--data-source-mapping"):
+        load_dataset_from_csv(observations, None, column_mapping=mapping)
+
+
+def test_causal_reads_parquet_datasets(laos_dataset_files, tmp_path):
+    import shutil
+
+    from chap_core.cli_endpoints.causal import causal_cmd
+
+    observations = laos_dataset_files()
+    counterfactual = shutil.copy(observations, tmp_path / "counterfactual.parquet")
+    with pytest.raises(ValueError, match="No differences"):
+        causal_cmd(
+            model_name="nonexistent",
+            dataset_csv=str(observations),
+            counterfactual_csv=str(counterfactual),
+            counterfactual_columns=["rainfall"],
+            split_period="2012-01",
+            output_file=tmp_path / "out.nc",
+        )

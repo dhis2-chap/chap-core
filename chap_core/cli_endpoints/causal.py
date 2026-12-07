@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path  # noqa: TC003 — used at runtime via cyclopts get_type_hints()
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
-import pandas as pd
 from cyclopts import Parameter
 
 from chap_core.api_types import RunConfig
@@ -20,10 +19,14 @@ from chap_core.cli_endpoints._common import (
     get_configuration,
     get_estimator,
     load_dataset_from_csv,
+    read_dataset_table,
     resolve_csv_path,
     resolve_period_arg,
     warn_unused_covariates,
 )
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 logger = logging.getLogger(__name__)
 
@@ -216,8 +219,8 @@ def causal_cmd(
     cf_csv_path, _ = resolve_csv_path(counterfactual_csv)
     geojson_path = url_geojson_path or discover_geojson(original_csv_path)
 
-    original_df = pd.read_csv(original_csv_path)
-    cf_df = pd.read_csv(cf_csv_path)
+    original_df, _ = read_dataset_table(original_csv_path)
+    cf_df, _ = read_dataset_table(cf_csv_path)
     _validate_datasets(original_df, cf_df, counterfactual_columns)
 
     available_periods = original_df["time_period"].apply(TimePeriod.parse)

@@ -318,7 +318,11 @@ def _load_dataset_from_parquet(
     errors, and gaps stay as they are. What the format adds are its ``chap.*`` settings: the
     target column is used as `disease_cases`, and the file's masked ranges mask it.
     """
-    from chap_core.assessment.evaluation_setup import check_target_column, use_as_disease_cases
+    from chap_core.assessment.evaluation_setup import (
+        DEFAULT_TARGET_COLUMN,
+        check_target_column,
+        use_as_disease_cases,
+    )
     from chap_core.assessment.target_mask import MASK_INDICATOR_FIELD, check_target_column_allows_masking
     from chap_core.database.dataset_tables import check_masked_ranges
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet, DataSetMetaData
@@ -326,6 +330,19 @@ def _load_dataset_from_parquet(
     frame, metadata = read_dataset_table(path, column_mapping)
     assert metadata is not None
     settings = metadata.dataset
+    target = settings.target_column
+    if column_mapping and target != DEFAULT_TARGET_COLUMN:
+        clashing = {
+            f"{name}: {source}"
+            for name, source in column_mapping.items()
+            if target in (name, source) or name == DEFAULT_TARGET_COLUMN
+        }
+        if clashing:
+            raise ValueError(
+                f"{path} sets the target column {target!r} in its chap.dataset metadata, so --data-source-mapping "
+                f"cannot rename it or produce {target!r} or {DEFAULT_TARGET_COLUMN!r} ({', '.join(sorted(clashing))}). "
+                "Set the target in one place."
+            )
     if MASK_INDICATOR_FIELD in frame.columns:
         raise ValueError(
             f"{path} has a {MASK_INDICATOR_FIELD!r} column, which is reserved: it is added by masking. "
