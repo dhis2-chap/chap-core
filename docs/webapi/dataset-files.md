@@ -36,7 +36,8 @@ Example files of every size, including files Chap must reject, can be generated 
 
 `chap eval`, `chap validate` and the other commands that take `--dataset` (or its longer name,
 `--dataset-csv`) read the same files, so one dataset works for both the command line and the
-REST API:
+REST API. On the command line, a Parquet dataset is used exactly like a CSV of the same data, so
+it can replace a CSV without changing the results:
 
 ```console
 chap eval --model-name ./my_model --dataset ./laos_observations.parquet --output-file ./eval.nc
@@ -52,19 +53,23 @@ The `chap.*` settings apply as they do for an upload: the dataset's name, its ma
 its target column, which the model sees as `disease_cases`. Masked ranges set in the file cannot
 also be given with `--data-configuration`.
 
-The files are read with the same checks and limits as an upload (see the limits below), so a
-dataset that works on the command line can also be uploaded. As for an upload, the spellings of a
-period are read as the same period, missing periods are left empty, and gaps in `population` are
-interpolated. A CSV dataset on the command line is read as before, without these steps: mixed
-period spellings and missing periods are errors, and gaps in `population` reach the model as
-empty values. A file over a limit is refused with
-an error that says which limit. A CSV file of the same data has no such limit.
+The files must pass the upload's file checks and limits (see the limits below). A file over a
+limit is refused with an error that says which limit; a CSV file of the same data has no such
+limit.
 
-An upload leaves out the locations it cannot use, such as a location with missing covariate
-values, and lists them as rejected. The command line keeps them, as it does for a CSV. So
-`chap eval` can run on more locations than a backtest of the uploaded dataset, and its scores can
-differ. `chap validate` reports these locations as errors; run it first to see which ones an
-upload would leave out.
+An import through the REST API, of files or of JSON from `make-dataset`, also prepares the data
+in ways the command line does not, for CSV or Parquet:
+
+| | Command line | REST API import |
+| --- | --- | --- |
+| One period written two ways (`2010-02` and `201002`) | Error: "Periods must be consecutive" | Read as the same period |
+| A period missing for a location | Error: "Periods must be consecutive" | Added with empty values |
+| A gap in `population` | Reaches the model as an empty value | Interpolated |
+| A location with a gap in a covariate | Kept | Left out and listed as rejected |
+
+So `chap eval` can run on different data than a backtest of the uploaded dataset, and its scores
+can differ. `chap validate` reports gaps as errors; run it first to see what an import would
+change or leave out.
 
 ## Uploading
 

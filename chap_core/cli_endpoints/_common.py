@@ -294,17 +294,16 @@ def _load_dataset_from_parquet(
 ) -> DataSet:
     """Load a Parquet observations file and its locations file with the settings in its ``chap.*`` metadata.
 
-    Read as a dataset uploaded as files is: period spellings are made canonical before duplicate
-    rows are looked for, missing periods are filled with empty values, `population` is interpolated,
-    the target column is used as `disease_cases`, and the file's masked ranges mask it.
+    The values become a dataset exactly as a CSV of the same data does, so replacing a CSV with
+    Parquet changes nothing in how it is read: mixed period spellings and missing periods are
+    errors, and gaps stay as they are. What the format adds are its ``chap.*`` settings: the
+    target column is used as `disease_cases`, and the file's masked ranges mask it.
     """
     from chap_core.assessment.evaluation_setup import check_target_column, use_as_disease_cases
     from chap_core.assessment.target_mask import MASK_INDICATOR_FIELD, check_target_column_allows_masking
     from chap_core.database.dataset_tables import check_masked_ranges
     from chap_core.file_io.dataset_files import read_locations
-    from chap_core.geometry import Polygons
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet, DataSetMetaData
-    from chap_core.time_period.date_util_wrapper import canonical_period_id
 
     frame, metadata = read_dataset_table(path, column_mapping)
     assert metadata is not None
@@ -326,24 +325,16 @@ def _load_dataset_from_parquet(
         raise ValueError(f"{path}: invalid masked ranges in chap.dataset metadata: {e}") from e
     masked_ranges = settings.masked_ranges or configured
 
-    # `2024W1`, `2024W01` and `2024-W01` are the same week, so compare periods in their canonical form.
-    frame["time_period"] = frame["time_period"].map(
-        {period: canonical_period_id(period) for period in frame["time_period"].unique()}
-    )
+    # A CSV with duplicate rows fails too, but deep inside the dataset; name the row instead.
     duplicated = frame.duplicated(["location", "time_period"])
     if duplicated.any():
         first = frame[duplicated].iloc[0]
         raise ValueError(f"{path} has more than one row for location {first.location!r}, period {first.time_period!r}")
-    dataset: DataSet = DataSet.from_pandas(frame, fill_missing=True)
-    if "population" in dataset.field_names():
-        dataset = dataset.interpolate(["population"])
+    dataset: DataSet = DataSet.from_pandas(frame)
     dataset.metadata = DataSetMetaData(name=settings.name or path.stem, filename=str(path))
-    if locations_path is None:
-        logger.warning(f"No locations file found for {path}; the dataset has no polygons")
-    else:
+    if locations_path is not None:
         logging.info(f"Loading locations from {locations_path}")
-        locations = _read_dataset_file(locations_path, read_locations)
-        dataset.set_polygons(Polygons(locations).filter_locations(list(dataset.locations())).data)
+        dataset.set_polygons(_read_dataset_file(locations_path, read_locations))
 
     check_target_column(dataset, settings.target_column)
     check_target_column_allows_masking(masked_ranges, settings.target_column)

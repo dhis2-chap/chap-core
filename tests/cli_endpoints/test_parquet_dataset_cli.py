@@ -101,7 +101,46 @@ def test_a_file_over_the_upload_limits_is_refused_with_the_reason(laos_dataset_f
         load_dataset_from_csv(observations, None)
 
 
-def test_duplicate_rows_are_an_error(laos_dataset_files):
+def _respell_february(frame):
+    frame.loc[frame["time_period"] == "2010-02", "time_period"] = "201002"
+    return frame
+
+
+def _drop_march(frame):
+    return frame[frame["time_period"] != "2010-03"]
+
+
+def _population_gap(frame):
+    frame.loc[1, "population"] = np.nan
+    return frame
+
+
+@pytest.mark.parametrize("change", [_respell_february, _drop_march, _population_gap])
+def test_parquet_is_read_as_a_csv_of_the_same_data_is(laos_csv, tmp_path, change):
+    import pandas as pd
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    frame = change(pd.read_csv(laos_csv, dtype={"time_period": str}))
+    csv_path, parquet_path = tmp_path / "data.csv", tmp_path / "observations.parquet"
+    frame.to_csv(csv_path, index=False)
+    pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), parquet_path)
+
+    def load(path):
+        try:
+            dataset = load_dataset_from_csv(path, None)
+        except ValueError as e:
+            return str(e)
+        return {field: _values(dataset, field) for field in sorted(dataset.field_names())}
+
+    from_csv, from_parquet = load(csv_path), load(parquet_path)
+    if isinstance(from_csv, str):
+        assert from_parquet == from_csv
+    else:
+        np.testing.assert_equal(from_parquet, from_csv)
+
+
+def test_duplicate_rows_name_the_row(laos_dataset_files):
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -110,40 +149,6 @@ def test_duplicate_rows_are_an_error(laos_dataset_files):
     pq.write_table(pa.concat_tables([table, table.slice(0, 1)]), observations)
     with pytest.raises(ValueError, match="more than one row for location"):
         load_dataset_from_csv(observations, None)
-
-
-def test_period_spellings_are_read_as_the_same_period(laos_csv, laos_dataset_files):
-    import pyarrow as pa
-    import pyarrow.compute as pc
-    import pyarrow.parquet as pq
-
-    observations = laos_dataset_files()
-    table = pq.read_table(observations)
-    index = table.schema.get_field_index("time_period")
-    respelled = pc.replace_substring(table["time_period"], pattern="201002", replacement="2010-02")
-    pq.write_table(table.set_column(index, "time_period", respelled), observations)
-    np.testing.assert_equal(
-        _values(load_dataset_from_csv(observations, None), "disease_cases"),
-        _values(load_dataset_from_csv(laos_csv), "disease_cases"),
-    )
-    duplicate = pa.concat_tables([table, table.slice(0, 1).set_column(index, "time_period", pa.array(["2010-01"]))])
-    pq.write_table(duplicate, observations)
-    with pytest.raises(ValueError, match="more than one row for location"):
-        load_dataset_from_csv(observations, None)
-
-
-def test_gaps_in_population_are_interpolated(laos_dataset_files):
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    observations = laos_dataset_files()
-    table = pq.read_table(observations)
-    index = table.schema.get_field_index("population")
-    population = table["population"].to_pylist()
-    population[1] = None
-    pq.write_table(table.set_column(index, "population", pa.array(population, pa.float64())), observations)
-    dataset = load_dataset_from_csv(observations, None)
-    assert not np.isnan(next(iter(dataset.values())).population).any()
 
 
 def test_overlapping_masked_ranges_in_the_file_are_an_error(laos_dataset_files):
