@@ -132,11 +132,17 @@ def create_model_lists(model_configuration_yaml: str | None, model_name: str) ->
 
 
 def is_parquet_file(path: Path) -> bool:
-    """Whether `path` is a Parquet file, recognised by its first bytes as the upload endpoint does."""
+    """Whether `path` is a Parquet file, recognised by its first bytes as the upload endpoint does.
+
+    Raises ValueError for a file named ``.parquet`` that is not Parquet, rather than reading it as a CSV.
+    """
     from chap_core.file_io.dataset_files import PARQUET_MAGIC
 
     with open(path, "rb") as f:
-        return f.read(len(PARQUET_MAGIC)) == PARQUET_MAGIC
+        found = f.read(len(PARQUET_MAGIC)) == PARQUET_MAGIC
+    if not found and path.suffix.lower() == ".parquet":
+        raise ValueError(f"{path} is not a Parquet file: it does not start with the bytes {PARQUET_MAGIC!r}")
+    return found
 
 
 def locations_file_names(observations_name: str) -> list[str]:
@@ -310,7 +316,12 @@ def _load_dataset_from_parquet(
         )
     masked_ranges = settings.masked_ranges or configured
 
-    dataset: DataSet = DataSet.from_pandas(frame)
+    duplicated = frame.duplicated(["location", "time_period"])
+    if duplicated.any():
+        first = frame[duplicated].iloc[0]
+        raise ValueError(f"{path} has more than one row for location {first.location!r}, period {first.time_period!r}")
+    # Missing periods are filled with empty values, as the upload does.
+    dataset: DataSet = DataSet.from_pandas(frame, fill_missing=True)
     dataset.metadata = DataSetMetaData(name=settings.name or path.stem, filename=str(path))
     if locations_path is None:
         logger.warning(f"No locations file found for {path}; the dataset has no polygons")

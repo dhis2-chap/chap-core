@@ -101,6 +101,24 @@ def test_a_file_over_the_upload_limits_is_refused_with_the_reason(laos_dataset_f
         load_dataset_from_csv(observations, None)
 
 
+def test_duplicate_rows_are_an_error(laos_dataset_files):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    observations = laos_dataset_files()
+    table = pq.read_table(observations)
+    pq.write_table(pa.concat_tables([table, table.slice(0, 1)]), observations)
+    with pytest.raises(ValueError, match="more than one row for location"):
+        load_dataset_from_csv(observations, None)
+
+
+def test_a_parquet_named_file_that_is_not_parquet_is_an_error(laos_csv, tmp_path):
+    observations = tmp_path / "observations.parquet"
+    observations.write_bytes(laos_csv.read_bytes())
+    with pytest.raises(ValueError, match="is not a Parquet file"):
+        load_dataset_from_csv(observations, None)
+
+
 def test_eval_and_validate_run_on_parquet_files(laos_dataset_files, models_path, tmp_path, capsys):
     observations = laos_dataset_files()
     output_file = tmp_path / "out.nc"

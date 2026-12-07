@@ -55,6 +55,12 @@ The files are read with the same checks and limits as an upload (see the limits 
 dataset that works on the command line can also be uploaded. A file over a limit is refused with
 an error that says which limit. A CSV file of the same data has no such limit.
 
+An upload leaves out the locations it cannot use, such as a location with missing covariate
+values, and lists them as rejected. The command line keeps them, as it does for a CSV. So
+`chap eval` can run on more locations than a backtest of the uploaded dataset, and its scores can
+differ. `chap validate` reports these locations as errors; run it first to see which ones an
+upload would leave out.
+
 ## Uploading
 
 `POST /v1/crud/datasets/files` takes the two files as a multipart form with the parts
