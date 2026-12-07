@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from chap_core.assessment.metrics.crps import CRPSLog1pMetric
 from chap_core.assessment.metrics.mae import MAEMetric
 from chap_core.services.selection_bias_service import (
     SelectionBiasError,
@@ -142,3 +143,11 @@ def test_split_scores_pool_every_horizon_distance_by_default():
     np.testing.assert_allclose(scores.counts, [1, 2, 2, 1])
     np.testing.assert_allclose(scores.model_sums, [[1, 2], [2, 4], [2, 4], [1, 2]])
     np.testing.assert_allclose(scores.baseline_sums, [4, 8, 8, 4])
+
+
+def test_split_scores_keep_the_forecasts_where_a_model_has_negative_samples():
+    # The second model forecasts -2 everywhere. That has no log1p, and used to drop every forecast for all models.
+    _, _, scores = split_scores(CRPSLog1pMetric(), OBSERVATIONS, [_forecasts(1), _forecasts(-12), _forecasts(4)])
+
+    np.testing.assert_allclose(scores.counts, [2, 4, 4, 2])
+    np.testing.assert_allclose(scores.model_sums[:, 1] / scores.counts, np.log1p(10))
