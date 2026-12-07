@@ -245,7 +245,7 @@ class EstimatorOptions(BaseModel):
     )
     metric: str | None = Field(
         default=None,
-        description="Metric used for HPO or ensemble. Default will be used if none provided. Ignored in normal mode.",
+        description="Metric used for HPO or ensemble. HPO defaults to the first metric of the settings' metric sort order that can be an HPO objective. Ignored in normal mode.",
     )
     searcher: SearcherType | None = Field(
         default=None,

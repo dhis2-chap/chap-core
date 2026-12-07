@@ -26,6 +26,12 @@ def make_template(search_space: dict | None) -> MagicMock:
         version="1.0",
         required_covariates=[],
         hpo_search_space=search_space,
+        user_options={
+            "x": {"type": "integer"},
+            "learning_rate": {"type": "number"},
+            "max_epochs": {"type": "integer"},
+            "batch_size": {"type": "integer"},
+        },
         min_prediction_periods=None,
         max_prediction_periods=None,
     )
@@ -92,6 +98,19 @@ def test_get_hpo_estimator_explicit_yaml_overrides_template_space(tmp_path: Path
     assert optimizer._search_space == {"x": [10, 20]}
     assert optimizer._max_trials == 7
     assert optimizer._seed == 19
+
+
+def test_get_hpo_estimator_rejects_search_space_not_matching_user_options() -> None:
+    """A search space naming an option the model does not declare fails before any trial runs."""
+    template = make_template({"not_an_option": {"values": [1]}, "x": {"values": ["a"]}})
+
+    with pytest.raises(ValueError, match="not_an_option: not an option of this model; x: 'a' is not of type"):
+        create_hpo_estimator(
+            template=template,
+            configuration=None,
+            backtest_params=BacktestParams(n_periods=1, n_splits=1, stride=1),
+            options=EstimatorOptions(mode=EstimatorMode.HPO),
+        )
 
 
 def test_get_hpo_estimator_rejects_missing_search_space() -> None:

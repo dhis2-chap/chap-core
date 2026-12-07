@@ -6,7 +6,7 @@ from typing import Self
 from pydantic import Field, ValidationError, field_validator, model_validator
 
 from chap_core.api_types import BacktestParams
-from chap_core.assessment.metrics import available_metrics
+from chap_core.assessment.metrics import available_metrics, get_optimization_direction
 from chap_core.database.base_tables import DBModel
 from chap_core.database.manager import DbManager
 from chap_core.database.model_templates_and_config_tables import ModelTemplateRole
@@ -78,6 +78,16 @@ class Settings(DBModel):
             metric_id for metric_id in self.metric_sort_order if metric_id in self.selected_metrics
         ]
         return self
+
+    def hpo_metric(self) -> str:
+        """The metric HPO optimizes by default: the first in the sort order that can be an HPO objective."""
+        for metric_id in self.metric_sort_order:
+            try:
+                get_optimization_direction(metric_id)
+            except ValueError:
+                continue
+            return metric_id
+        raise ValueError("No metric in the sort order can be an HPO objective.")
 
     def backtest_params(self, period_type: str | None) -> BacktestParams:
         if period_type == "week":

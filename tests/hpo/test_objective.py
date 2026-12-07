@@ -7,6 +7,7 @@ import pytest
 from chap_core.api_types import BacktestParams
 from chap_core.assessment.evaluation_metadata import EvaluatedModel
 from chap_core.database.model_templates_and_config_tables import ModelConfiguration
+from chap_core.database.settings import DEFAULT_METRIC_ORDER
 from chap_core.hpo.objective import Objective
 
 
@@ -31,7 +32,7 @@ def patch_runtime_dependencies(
     evaluation = evaluation or MagicMock(name="evaluation")
     evaluation.with_model.return_value = evaluation
     create_mock = MagicMock(return_value=evaluation)
-    calculate_metrics_mock = MagicMock(return_value={"rmse": metric_value})
+    calculate_metrics_mock = MagicMock(return_value={"rmse": metric_value, "crps_log1p": metric_value})
 
     monkeypatch.setattr(evaluation_module.Evaluation, "create", create_mock)
     monkeypatch.setattr(metrics_module, "calculate_metrics", calculate_metrics_mock)
@@ -39,8 +40,8 @@ def patch_runtime_dependencies(
     return evaluation, create_mock, calculate_metrics_mock
 
 
-def test_objective_defaults_to_rmse_and_minimize_direction() -> None:
-    """The default objective metric is RMSE and uses CHAP's registered optimization direction."""
+def test_objective_defaults_to_the_standard_metric_and_minimize_direction() -> None:
+    """The default objective metric is the first of the default metric order, with its registered direction."""
     template, _, _ = make_template()
 
     objective = Objective(
@@ -48,7 +49,7 @@ def test_objective_defaults_to_rmse_and_minimize_direction() -> None:
         backtest_params=BacktestParams(n_periods=2, n_splits=3, stride=1),
     )
 
-    assert objective.metric == "rmse"
+    assert objective.metric == DEFAULT_METRIC_ORDER[0] == "crps_log1p"
     assert objective.direction.value == "minimize"
 
 
@@ -141,7 +142,7 @@ def test_objective_raises_when_metric_cannot_be_calculated(monkeypatch: pytest.M
         backtest_params=BacktestParams(n_periods=1, n_splits=1, stride=1),
     )
 
-    with pytest.raises(ValueError, match="Metric rmse could not be calculated"):
+    with pytest.raises(ValueError, match="Metric crps_log1p could not be calculated"):
         objective(configuration, object())  # type: ignore[arg-type]
 
 
