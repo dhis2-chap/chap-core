@@ -1030,6 +1030,23 @@ def test_create_hpo_backtest_queues_job(override_session, seeded_session, monkey
         "name": "HPO test",
         "modelTemplateId": template.id,
         "backtestSpecificationId": specification.id,
+    }
+    # A search space that does not match the template's user options is rejected before queueing.
+    template.user_options = {}
+    seeded_session.add(template)
+    seeded_session.commit()
+    response = client.post("/v1/analytics/create-hpo-backtest", json=payload)
+    assert response.status_code == 422, response.text
+    assert "test_parameter: not an option of this model" in response.json()["detail"]
+    assert worker.queued == []
+
+    template.user_options = {"test_parameter": {"type": "integer"}}
+    seeded_session.add(template)
+    seeded_session.commit()
+    payload = {
+        "name": "HPO test",
+        "modelTemplateId": template.id,
+        "backtestSpecificationId": specification.id,
         "additionalContinuousCovariates": [],
         "nTrials": 2,
     }

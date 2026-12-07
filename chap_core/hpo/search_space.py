@@ -80,6 +80,26 @@ def search_space_from_config(config: dict) -> dict[str, Any]:
     return space
 
 
+def search_space_errors(search_space: dict[str, Any], user_options: dict | None) -> list[str]:
+    """What is wrong with a parsed search space for a model declaring ``user_options``.
+
+    Reports parameters the model does not declare, and candidate values that do not match their
+    option's schema: every value of a categorical parameter, and both bounds of a range.
+    """
+    from chap_core.database.model_templates_and_config_tables import user_option_errors
+
+    user_options = user_options or {}
+    errors: list[str] = []
+    for name, spec in search_space.items():
+        if isinstance(spec, Float) and user_options.get(name, {}).get("type") == "integer":
+            errors.append(f"{name}: a float range cannot tune an integer option")
+            continue
+        candidates = spec if isinstance(spec, list) else [spec.low, spec.high]
+        for value in candidates:
+            errors.extend(user_option_errors(user_options, {name: value}))
+    return list(dict.fromkeys(errors))
+
+
 def validate_search_space(search_space: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(search_space, dict) or not search_space:
         raise ValueError("search_space must be a non-empty dict")
