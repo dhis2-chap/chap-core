@@ -236,17 +236,30 @@ def load_data_configuration(path: Path | None) -> DataConfiguration | None:
 
 
 def _dataset_file_error(path: Path, error: Exception) -> ValueError:
-    """A ValueError for a Parquet dataset file Chap cannot read, explaining the size limits."""
+    """A ValueError for a dataset file Chap cannot read, explaining the size limits."""
     from chap_core.file_io.dataset_files import DatasetFileTooLargeError
 
     message = f"{path}: {error}"
     if isinstance(error, DatasetFileTooLargeError):
         message += (
-            ". Parquet datasets are read with the limits of the REST upload (POST /v1/crud/datasets/files), "
+            ". Parquet datasets and their locations files are read with the limits of the REST upload "
+            "(POST /v1/crud/datasets/files), "
             "so a dataset that works on the command line can also be uploaded. "
             "A CSV file of the same data has no such limit."
         )
     return ValueError(message)
+
+
+def _read_dataset_file(path: Path, read: Any) -> Any:
+    """Read a dataset file with `read` (a reader from `dataset_files`), within the upload's file size limit."""
+    from chap_core.file_io.dataset_files import MAX_FILE_BYTES, DatasetFileError, DatasetFileTooLargeError
+
+    try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise DatasetFileTooLargeError(f"the file is larger than {MAX_FILE_BYTES} bytes")
+        return read(path.read_bytes())
+    except DatasetFileError as e:
+        raise _dataset_file_error(path, e) from e
 
 
 def read_dataset_table(
@@ -262,19 +275,9 @@ def read_dataset_table(
 
     metadata = None
     if is_parquet_file(path):
-        from chap_core.file_io.dataset_files import (
-            MAX_FILE_BYTES,
-            DatasetFileError,
-            DatasetFileTooLargeError,
-            read_observations,
-        )
+        from chap_core.file_io.dataset_files import read_observations
 
-        try:
-            if path.stat().st_size > MAX_FILE_BYTES:
-                raise DatasetFileTooLargeError(f"the file is larger than {MAX_FILE_BYTES} bytes")
-            frame, metadata = read_observations(path.read_bytes())
-        except DatasetFileError as e:
-            raise _dataset_file_error(path, e) from e
+        frame, metadata = _read_dataset_file(path, read_observations)
     else:
         frame = pd.read_csv(path)
     if column_mapping is not None:
@@ -291,14 +294,17 @@ def _load_dataset_from_parquet(
 ) -> DataSet:
     """Load a Parquet observations file and its locations file with the settings in its ``chap.*`` metadata.
 
-    Like a dataset uploaded as files: the target column is used as `disease_cases`, and the
-    file's masked ranges mask it.
+    Read as a dataset uploaded as files is: period spellings are made canonical before duplicate
+    rows are looked for, missing periods are filled with empty values, `population` is interpolated,
+    the target column is used as `disease_cases`, and the file's masked ranges mask it.
     """
     from chap_core.assessment.evaluation_setup import check_target_column, use_as_disease_cases
     from chap_core.assessment.target_mask import MASK_INDICATOR_FIELD, check_target_column_allows_masking
-    from chap_core.file_io.dataset_files import DatasetFileError, read_locations
+    from chap_core.database.dataset_tables import check_masked_ranges
+    from chap_core.file_io.dataset_files import read_locations
     from chap_core.geometry import Polygons
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet, DataSetMetaData
+    from chap_core.time_period.date_util_wrapper import canonical_period_id
 
     frame, metadata = read_dataset_table(path, column_mapping)
     assert metadata is not None
@@ -314,23 +320,29 @@ def _load_dataset_from_parquet(
             f"Masked ranges are set both in {path} (chap.dataset metadata) and in --data-configuration. "
             "Set them in one place."
         )
+    try:
+        check_masked_ranges(settings.masked_ranges)
+    except ValueError as e:
+        raise ValueError(f"{path}: invalid masked ranges in chap.dataset metadata: {e}") from e
     masked_ranges = settings.masked_ranges or configured
 
+    # `2024W1`, `2024W01` and `2024-W01` are the same week, so compare periods in their canonical form.
+    frame["time_period"] = frame["time_period"].map(
+        {period: canonical_period_id(period) for period in frame["time_period"].unique()}
+    )
     duplicated = frame.duplicated(["location", "time_period"])
     if duplicated.any():
         first = frame[duplicated].iloc[0]
         raise ValueError(f"{path} has more than one row for location {first.location!r}, period {first.time_period!r}")
-    # Missing periods are filled with empty values, as the upload does.
     dataset: DataSet = DataSet.from_pandas(frame, fill_missing=True)
+    if "population" in dataset.field_names():
+        dataset = dataset.interpolate(["population"])
     dataset.metadata = DataSetMetaData(name=settings.name or path.stem, filename=str(path))
     if locations_path is None:
         logger.warning(f"No locations file found for {path}; the dataset has no polygons")
     else:
         logging.info(f"Loading locations from {locations_path}")
-        try:
-            locations = read_locations(locations_path.read_bytes())
-        except DatasetFileError as e:
-            raise _dataset_file_error(locations_path, e) from e
+        locations = _read_dataset_file(locations_path, read_locations)
         dataset.set_polygons(Polygons(locations).filter_locations(list(dataset.locations())).data)
 
     check_target_column(dataset, settings.target_column)
@@ -389,12 +401,9 @@ def load_dataset_from_csv(
         logging.info(f"Loading polygons from {geojson_path}")
         polygons: Any
         if is_parquet_file(geojson_path):
-            from chap_core.file_io.dataset_files import DatasetFileError, read_locations
+            from chap_core.file_io.dataset_files import read_locations
 
-            try:
-                polygons = Polygons(read_locations(geojson_path.read_bytes()))
-            except DatasetFileError as e:
-                raise _dataset_file_error(geojson_path, e) from e
+            polygons = Polygons(_read_dataset_file(geojson_path, read_locations))
         else:
             polygons = Polygons.from_file(geojson_path, id_property="id")
         polygons.filter_locations(dataset.locations())

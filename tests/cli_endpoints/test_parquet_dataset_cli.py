@@ -112,6 +112,54 @@ def test_duplicate_rows_are_an_error(laos_dataset_files):
         load_dataset_from_csv(observations, None)
 
 
+def test_period_spellings_are_read_as_the_same_period(laos_csv, laos_dataset_files):
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    observations = laos_dataset_files()
+    table = pq.read_table(observations)
+    index = table.schema.get_field_index("time_period")
+    respelled = pc.replace_substring(table["time_period"], pattern="201002", replacement="2010-02")
+    pq.write_table(table.set_column(index, "time_period", respelled), observations)
+    np.testing.assert_equal(
+        _values(load_dataset_from_csv(observations, None), "disease_cases"),
+        _values(load_dataset_from_csv(laos_csv), "disease_cases"),
+    )
+    duplicate = pa.concat_tables([table, table.slice(0, 1).set_column(index, "time_period", pa.array(["2010-01"]))])
+    pq.write_table(duplicate, observations)
+    with pytest.raises(ValueError, match="more than one row for location"):
+        load_dataset_from_csv(observations, None)
+
+
+def test_gaps_in_population_are_interpolated(laos_dataset_files):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    observations = laos_dataset_files()
+    table = pq.read_table(observations)
+    index = table.schema.get_field_index("population")
+    population = table["population"].to_pylist()
+    population[1] = None
+    pq.write_table(table.set_column(index, "population", pa.array(population, pa.float64())), observations)
+    dataset = load_dataset_from_csv(observations, None)
+    assert not np.isnan(next(iter(dataset.values())).population).any()
+
+
+def test_overlapping_masked_ranges_in_the_file_are_an_error(laos_dataset_files):
+    masks = [MaskedRange(start="2011-06", end="2011-08"), MaskedRange(start="2011-07", end="2011-09")]
+    observations = laos_dataset_files(DatasetFileMetadata(dataset=DatasetInfo(masked_ranges=masks)))
+    with pytest.raises(ValueError, match="invalid masked ranges.*overlap"):
+        load_dataset_from_csv(observations, None)
+
+
+def test_a_locations_file_over_the_upload_limit_is_refused(laos_csv, laos_dataset_files, monkeypatch):
+    locations = laos_dataset_files().with_name("laos_locations.parquet")
+    monkeypatch.setattr(dataset_files, "MAX_FILE_BYTES", locations.stat().st_size - 1)
+    with pytest.raises(ValueError, match="laos_locations.parquet: the file is larger than"):
+        load_dataset_from_csv(laos_csv, locations)
+
+
 def test_a_parquet_named_file_that_is_not_parquet_is_an_error(laos_csv, tmp_path):
     observations = tmp_path / "observations.parquet"
     observations.write_bytes(laos_csv.read_bytes())

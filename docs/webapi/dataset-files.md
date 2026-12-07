@@ -44,15 +44,18 @@ chap eval --model-name ./my_model --dataset ./laos_observations.parquet --output
 
 Chap recognises the observations file by its content, as the upload does. The locations file is
 found next to it by replacing `observations` with `locations` in the file name, as
-`laos_locations.parquet` and then `laos_locations.geojson`. Give it with `--locations` when it has
-another name. `--locations` also works with a CSV dataset, and takes GeoJSON or GeoParquet.
+`laos_locations.parquet` and then `laos_locations.geojson`. When it has another name, give it to
+`chap eval` or `chap validate` with `--locations`; the other commands only find it by name.
+`--locations` also works with a CSV dataset, and takes GeoJSON or GeoParquet.
 
 The `chap.*` settings apply as they do for an upload: the dataset's name, its masked ranges, and
 its target column, which the model sees as `disease_cases`. Masked ranges set in the file cannot
 also be given with `--data-configuration`.
 
 The files are read with the same checks and limits as an upload (see the limits below), so a
-dataset that works on the command line can also be uploaded. A file over a limit is refused with
+dataset that works on the command line can also be uploaded. As for an upload, the spellings of a
+period are read as the same period, missing periods are left empty, and gaps in `population` are
+interpolated. A file over a limit is refused with
 an error that says which limit. A CSV file of the same data has no such limit.
 
 An upload leaves out the locations it cannot use, such as a location with missing covariate

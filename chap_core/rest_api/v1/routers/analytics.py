@@ -50,7 +50,6 @@ from chap_core.database.tables import (
     is_not_baseline_backtest,
 )
 from chap_core.datatypes import create_tsdataclass
-from chap_core.exceptions import InvalidDateError
 from chap_core.i18n import gettext
 from chap_core.rest_api.authorization import ensure, require
 from chap_core.services import threshold_service
@@ -58,7 +57,7 @@ from chap_core.services.dataset_validation import RESERVED_FIELDS
 from chap_core.spatio_temporal_data.converters import observations_to_dataset
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
 from chap_core.time_period import TimePeriod
-from chap_core.time_period.date_util_wrapper import clean_timestring
+from chap_core.time_period.date_util_wrapper import canonical_period_id
 
 from ...celery_tasks import JOB_METADATA_KW, JOB_NAME_KW, JOB_REQUEST_KW, JOB_TYPE_KW, CeleryPool, JobType
 from ...data_models import (
@@ -244,7 +243,9 @@ def _columns_to_dataset(dataclass, columns: ObservationColumns) -> DataSet:
         }
     )
     # `2024W1`, `2024W01` and `2024-W01` are the same week, so compare periods in their parsed form.
-    frame["time_period"] = frame["time_period"].map({period: _period_id(period) for period in set(columns.period)})
+    frame["time_period"] = frame["time_period"].map(
+        {period: canonical_period_id(period) for period in set(columns.period)}
+    )
     duplicated = frame.duplicated(["location", "time_period"])
     if duplicated.any():
         first = frame[duplicated].iloc[0]
@@ -254,17 +255,6 @@ def _columns_to_dataset(dataclass, columns: ObservationColumns) -> DataSet:
             f"period {first.time_period!r}",
         )
     return DataSet.from_pandas(frame, dataclass, fill_missing=True)
-
-
-def _period_id(period: str) -> str:
-    """The canonical id of a period string, or the string itself when it does not parse.
-
-    A period that does not parse is left for `DataSet.from_pandas` to reject, as before.
-    """
-    try:
-        return str(TimePeriod.parse(clean_timestring(period)).id)
-    except (ValueError, InvalidDateError):
-        return period
 
 
 def _find_locations_with_complete_covariates(
