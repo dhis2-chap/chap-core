@@ -286,6 +286,25 @@ def read_dataset_table(
     return frame, metadata
 
 
+def _set_locations(dataset: DataSet, locations_path: Path) -> None:
+    """Set the polygons in `locations_path` on `dataset`, the same way for a CSV and a Parquet dataset.
+
+    GeoJSON is read as the command line always has (a feature's id may be in its ``id`` property).
+    GeoParquet is read as the upload reads it, within the upload's size limit.
+    """
+    from chap_core.geometry import Polygons
+
+    logging.info(f"Loading polygons from {locations_path}")
+    polygons: Any
+    if is_parquet_file(locations_path):
+        from chap_core.file_io.dataset_files import read_locations
+
+        polygons = Polygons(_read_dataset_file(locations_path, read_locations))
+    else:
+        polygons = Polygons.from_file(locations_path, id_property="id")
+    dataset.set_polygons(polygons.data)
+
+
 def _load_dataset_from_parquet(
     path: Path,
     locations_path: Path | None,
@@ -302,7 +321,6 @@ def _load_dataset_from_parquet(
     from chap_core.assessment.evaluation_setup import check_target_column, use_as_disease_cases
     from chap_core.assessment.target_mask import MASK_INDICATOR_FIELD, check_target_column_allows_masking
     from chap_core.database.dataset_tables import check_masked_ranges
-    from chap_core.file_io.dataset_files import read_locations
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet, DataSetMetaData
 
     frame, metadata = read_dataset_table(path, column_mapping)
@@ -333,8 +351,7 @@ def _load_dataset_from_parquet(
     dataset: DataSet = DataSet.from_pandas(frame)
     dataset.metadata = DataSetMetaData(name=settings.name or path.stem, filename=str(path))
     if locations_path is not None:
-        logging.info(f"Loading locations from {locations_path}")
-        dataset.set_polygons(_read_dataset_file(locations_path, read_locations))
+        _set_locations(dataset, locations_path)
 
     check_target_column(dataset, settings.target_column)
     check_target_column_allows_masking(masked_ranges, settings.target_column)
@@ -351,9 +368,10 @@ def load_dataset_from_csv(
     """
     Load dataset from a CSV file with optional GeoJSON polygons, or from Parquet dataset files.
 
-    A Parquet observations file (recognised by its content) is read as the REST upload reads it
-    (see docs/webapi/dataset-files.md): its ``chap.*`` settings apply, the target column is used as
-    `disease_cases`, and `geojson_path` is its locations file, GeoParquet or GeoJSON.
+    A Parquet observations file (recognised by its content) becomes the same dataset as a CSV of
+    the same data, with its ``chap.*`` settings applied (see docs/webapi/dataset-files.md): the
+    target column is used as `disease_cases`. For either, `geojson_path` is the locations file,
+    GeoJSON or GeoParquet.
 
     Args:
         csv_path: Path to CSV file with disease data, or to a Parquet observations file
@@ -372,7 +390,6 @@ def load_dataset_from_csv(
 
     import pandas as pd
 
-    from chap_core.geometry import Polygons
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet, DataSetMetaData
 
     logging.info(f"Loading dataset from {csv_path}")
@@ -389,16 +406,7 @@ def load_dataset_from_csv(
         dataset = DataSet.from_csv(csv_path)
 
     if geojson_path is not None:
-        logging.info(f"Loading polygons from {geojson_path}")
-        polygons: Any
-        if is_parquet_file(geojson_path):
-            from chap_core.file_io.dataset_files import read_locations
-
-            polygons = Polygons(_read_dataset_file(geojson_path, read_locations))
-        else:
-            polygons = Polygons.from_file(geojson_path, id_property="id")
-        polygons.filter_locations(dataset.locations())
-        dataset.set_polygons(polygons.data)
+        _set_locations(dataset, geojson_path)
 
     from chap_core.assessment.target_mask import MASK_INDICATOR_FIELD
 

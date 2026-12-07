@@ -140,6 +140,20 @@ def test_parquet_is_read_as_a_csv_of_the_same_data_is(laos_csv, tmp_path, change
         np.testing.assert_equal(from_parquet, from_csv)
 
 
+def test_a_geojson_with_ids_in_properties_is_read_as_for_a_csv(laos_csv, laos_dataset_files, tmp_path):
+    import json
+
+    geojson = json.loads(laos_csv.with_suffix(".geojson").read_text())
+    for feature in geojson["features"]:
+        feature.setdefault("properties", {})["id"] = feature.pop("id")
+    locations = tmp_path / "ids_in_properties.geojson"
+    locations.write_text(json.dumps(geojson))
+    from_parquet = load_dataset_from_csv(laos_dataset_files(), locations)
+    from_csv = load_dataset_from_csv(laos_csv, locations)
+    assert sorted(from_parquet.locations()) == sorted(from_csv.locations())
+    assert len(from_parquet.polygons.features) == len(from_csv.polygons.features)
+
+
 def test_duplicate_rows_name_the_row(laos_dataset_files):
     import pyarrow as pa
     import pyarrow.parquet as pq
