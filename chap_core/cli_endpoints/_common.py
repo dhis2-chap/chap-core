@@ -191,6 +191,10 @@ def resolve_csv_path(dataset_csv: str | Path) -> tuple[Path, Path | None]:
             continue
         logger.info(f"Downloaded companion locations file from: {url}")
         return local_path, locations_path
+    logger.warning(
+        f"No locations file found next to {dataset_csv}, so the dataset has no polygons. "
+        "Download it and pass it with --locations if it is elsewhere or needs its own signed link."
+    )
     return local_path, None
 
 

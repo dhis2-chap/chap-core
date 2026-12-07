@@ -12,7 +12,7 @@ def test_resolve_csv_path_local_path():
     assert geojson is None
 
 
-def test_resolve_csv_path_url(tmp_path):
+def test_resolve_csv_path_url(tmp_path, caplog):
     csv_file = tmp_path / "data.csv"
     csv_file.write_text("a,b\n1,2\n")
 
@@ -25,6 +25,7 @@ def test_resolve_csv_path_url(tmp_path):
     assert path == csv_file
     assert geojson is None
     assert mock_retrieve.call_count == 2
+    assert "No locations file found" in caplog.text
 
 
 def test_resolve_csv_path_url_with_geojson(tmp_path):
