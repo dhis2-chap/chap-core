@@ -19,6 +19,10 @@ import dataclasses
 import hashlib
 import json
 import logging
+import tempfile
+import zipfile
+from io import BytesIO
+from pathlib import Path as FilePath
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal
 
@@ -33,7 +37,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
-from starlette.responses import StreamingResponse
+from starlette.responses import Response, StreamingResponse
 from starlette.types import Message
 
 import chap_core.rest_api.db_worker_functions as wf
@@ -82,9 +86,13 @@ from chap_core.exceptions import BaselineTemplateConflict, ModelTemplateRevision
 from chap_core.file_io.dataset_files import (
     MAX_FILE_BYTES,
     MAX_UPLOAD_BYTES,
+    ColumnInfo,
     DatasetFileError,
+    DatasetFileMetadata,
+    DatasetInfo,
     read_locations,
     read_observations,
+    write_dataset_files,
 )
 from chap_core.geometry import Polygons
 from chap_core.rest_api.authorization import ensure, require
@@ -1205,6 +1213,51 @@ def get_dataset_csv(dataset_id: Annotated[int, Path(alias="datasetId")], session
         iter([csv_content]),
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename=dataset_{dataset_id}.csv"},
+    )
+
+
+@router.get(
+    "/datasets/{datasetId}/files",
+    dependencies=[require(Permission.EXPORT_DATASETS)],
+    tags=["Datasets"],
+    summary="Export a dataset as a zip of Parquet files",
+)
+def get_dataset_files(
+    dataset_id: Annotated[int, Path(alias="datasetId")],
+    file_format: Literal["parquet"] = Query("parquet", alias="format", description="Format of the files in the zip."),
+    session: Session = Depends(get_session),
+) -> Response:
+    """Download a dataset as ``dataset_{id}_parquet.zip``, holding ``observations.parquet`` and ``locations.parquet``.
+
+    The files are in the format ``POST /v1/crud/datasets/files`` imports, with the dataset's name,
+    target column, masked ranges and data sources in the observations file's ``chap.*`` metadata,
+    so the two files import back to the same dataset when they are within the upload's limits.
+    404 if the dataset id is unknown.
+    """
+    stored = session.get(DataSet, dataset_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    dataset = DataSetManager(session).to_dataset(dataset_id)
+    metadata = DatasetFileMetadata(
+        dataset=DatasetInfo(
+            name=stored.name, target_column=stored.target_column, masked_ranges=stored.masked_ranges or []
+        ),
+        columns={
+            source.covariate: ColumnInfo(dhis2_data_element=source.data_element_id)
+            for source in stored.data_sources or []
+        },
+    )
+    buffer = BytesIO()
+    with tempfile.TemporaryDirectory() as directory:
+        paths = write_dataset_files(dataset, FilePath(directory), metadata)
+        # The Parquet files are already compressed, so the zip only stores them.
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+            for path in paths:
+                archive.write(path, arcname=path.name)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename=dataset_{dataset_id}_{file_format}.zip"},
     )
 
 
