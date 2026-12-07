@@ -16,6 +16,7 @@ from chap_core.cli_endpoints._args import (
     DataConfigurationArg,
     DatasetCsvArg,
     DataSourceMappingArg,
+    LocationsArg,
     RunConfigArg,
 )
 from chap_core.cli_endpoints._common import (
@@ -23,6 +24,7 @@ from chap_core.cli_endpoints._common import (
     inspect_model_template,
     load_data_configuration,
     load_dataset_from_csv,
+    read_dataset_table,
     resolve_csv_path,
 )
 
@@ -52,8 +54,9 @@ def validate_cmd(
             "of chap eval's defaults."
         ),
     ] = None,
+    locations: LocationsArg = None,
 ):
-    """Validate a CSV dataset for CHAP compatibility.
+    """Validate a dataset (CSV, or Parquet dataset files) for CHAP compatibility.
 
     Checks dataset structure and content, reporting any issues found.
     Optionally validates that the dataset meets a specific model's requirements.
@@ -71,8 +74,10 @@ def validate_cmd(
 
         # Check that masked ranges fit the dataset
         chap validate --dataset-csv ./data/vietnam.csv --data-configuration ./data/vietnam.data.json
+
+        # Validate Parquet dataset files (finds ./data/locations.parquet or .geojson)
+        chap validate --dataset ./data/observations.parquet
     """
-    import pandas as pd
 
     from chap_core.services.dataset_validation import validate_dataset
 
@@ -83,9 +88,11 @@ def validate_cmd(
             column_mapping = json.load(f)
 
     csv_path, url_geojson_path = resolve_csv_path(dataset_csv)
-    raw_df = pd.read_csv(csv_path)
-    if column_mapping is not None:
-        raw_df.rename(columns={v: k for k, v in column_mapping.items()}, inplace=True)
+    try:
+        raw_df, _ = read_dataset_table(csv_path, column_mapping)
+    except ValueError as e:
+        print(f"Error reading dataset: {e}")
+        sys.exit(1)
 
     for required_col in ("time_period", "location"):
         if required_col not in raw_df.columns:
@@ -100,7 +107,7 @@ def validate_cmd(
         sys.exit(1)
 
     try:
-        geojson_path = url_geojson_path or discover_geojson(csv_path)
+        geojson_path = locations or url_geojson_path or discover_geojson(csv_path)
         dataset = load_dataset_from_csv(csv_path, geojson_path, column_mapping, data_config)
     except ValueError as e:
         print(f"Error loading dataset: {e}")

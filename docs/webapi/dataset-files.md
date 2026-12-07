@@ -32,6 +32,29 @@ pyarrow; pandas drops Parquet metadata when it reads or writes a file.
 Example files of every size, including files Chap must reject, can be generated with
 [chap-test-data](https://dhis2-chap.github.io/chap-test-data/).
 
+## On the command line
+
+`chap eval`, `chap validate` and the other commands that take `--dataset` (or its longer name,
+`--dataset-csv`) read the same files, so one dataset works for both the command line and the
+REST API:
+
+```console
+chap eval --model-name ./my_model --dataset ./laos_observations.parquet --output-file ./eval.nc
+```
+
+Chap recognises the observations file by its content, as the upload does. The locations file is
+found next to it by replacing `observations` with `locations` in the file name, as
+`laos_locations.parquet` and then `laos_locations.geojson`. Give it with `--locations` when it has
+another name. `--locations` also works with a CSV dataset, and takes GeoJSON or GeoParquet.
+
+The `chap.*` settings apply as they do for an upload: the dataset's name, its masked ranges, and
+its target column, which the model sees as `disease_cases`. Masked ranges set in the file cannot
+also be given with `--data-configuration`.
+
+The files are read with the same checks and limits as an upload (see the limits below), so a
+dataset that works on the command line can also be uploaded. A file over a limit is refused with
+an error that says which limit. A CSV file of the same data has no such limit.
+
 ## Uploading
 
 `POST /v1/crud/datasets/files` takes the two files as a multipart form with the parts

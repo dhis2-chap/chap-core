@@ -15,6 +15,7 @@ from chap_core.cli_endpoints._args import (
     DataConfigurationArg,
     DatasetCsvArg,
     DataSourceMappingArg,
+    LocationsArg,
     ModelConfigYamlArg,
     ModelNameArg,
     RunConfigArg,
@@ -70,6 +71,7 @@ def eval_cmd(
             "Without it, these are warnings."
         ),
     ] = False,
+    locations: LocationsArg = None,
 ):
     """Evaluate a model using backtesting and export results to NetCDF format.
 
@@ -106,6 +108,7 @@ def eval_cmd(
             plot=plot,
             estimator_options=estimator_options,
             strict=strict,
+            locations=locations,
         )
         tracker.log_outputs_from_files(
             output_file,
@@ -165,12 +168,17 @@ def _run_eval(
             "Without it, these are warnings."
         ),
     ] = False,
+    locations: LocationsArg = None,
 ):
     """Evaluate a model using backtesting and export results to NetCDF format.
 
     Runs a rolling-origin backtest evaluation on a disease prediction model and saves
     results in NetCDF format for analysis with scientific tools. GeoJSON polygon files
     are auto-discovered from files with the same name as the CSV but with .geojson extension.
+
+    The dataset can also be the Parquet files of the REST upload (docs/webapi/dataset-files.md):
+    the observations file's chap.* settings (target column, masked ranges, name) apply, and the
+    locations file is found by name or given with --locations.
 
     The evaluation splits historical data into multiple train/test sets, trains the model
     on each training set, and generates probabilistic forecasts that are compared against
@@ -189,6 +197,9 @@ def _run_eval(
         # Evaluate a chapkit model (REST API)
         chap eval --model-name http://localhost:8000 --run-config.is-chapkit-model \\
             --dataset-csv ./data/vietnam.csv --output-file ./results/eval.nc
+
+        # Evaluate on Parquet dataset files (finds ./data/locations.parquet or .geojson)
+        chap eval --model-name ./my_model --dataset ./data/observations.parquet --output-file ./eval.nc
 
         # Use column name mapping when CSV columns don't match model expectations
         chap eval --model-name ./my_model --dataset-csv ./data.csv \\
@@ -227,7 +238,7 @@ def _run_eval(
 
     data_config = load_data_configuration(data_configuration)
     csv_path, url_geojson_path = resolve_csv_path(dataset_csv)
-    geojson_path = url_geojson_path or discover_geojson(csv_path)
+    geojson_path = locations or url_geojson_path or discover_geojson(csv_path)
     dataset = load_dataset_from_csv(csv_path, geojson_path, column_mapping, data_config)
     dataset, _ = EvaluationSetup.resolve(dataset, backtest_params)
 
