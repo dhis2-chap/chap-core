@@ -13,7 +13,7 @@ from typing import cast
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import func, insert
+from sqlalchemy import func, insert, or_
 from sqlmodel import col, select
 
 from chap_core.assessment.target_mask import (
@@ -27,7 +27,14 @@ from chap_core.geometry import Polygons
 from chap_core.time_period import Month, TimePeriod, Week
 
 from ..spatio_temporal_data.temporal_dataclass import DataSet as _DataSet
-from .dataset_tables import DataSet, DataSetCreateInfo, DataSetInfo, Observation, check_masked_ranges_match_dataset
+from .dataset_tables import (
+    DataSet,
+    DataSetCreateInfo,
+    DataSetInfo,
+    Observation,
+    ObservationBase,
+    check_masked_ranges_match_dataset,
+)
 from .manager import DbManager
 from .tables import Backtest, Prediction
 
@@ -186,13 +193,16 @@ class DataSetManager(DbManager[DataSet]):
         period_range: tuple[str, str] | None = None,
         org_units: list[str] | None = None,
         feature_names: list[str] | None = None,
-    ) -> list[Observation]:
-        """Read raw observations for a dataset, optionally filtered.
+    ) -> list[ObservationBase]:
+        """Read raw observations for a dataset, optionally filtered, in the order they were stored.
 
         Unlike :meth:`to_dataset` this does not build a ``_DataSet`` domain object,
         so the selected periods do not need to be consecutive (an explicit, possibly
         non-contiguous ``periods`` list is allowed). Returns an empty list if the
         dataset does not exist or nothing matches the filters.
+
+        Reads through the session's connection, so pending ORM changes are not
+        autoflushed first, as in :meth:`feature_values`.
         """
         expr = _filtered_observation_query(
             dataset_id,
@@ -201,7 +211,29 @@ class DataSetManager(DbManager[DataSet]):
             org_units=org_units,
             feature_names=feature_names,
         )
-        return list(self.session.exec(expr).all())
+        columns = (Observation.period, Observation.org_unit, Observation.value, Observation.feature_name)
+        expr = expr.with_only_columns(*columns).order_by(col(Observation.id))  # type: ignore[arg-type]
+        # Plain columns, not ORM rows: facility-scale datasets have millions of observations (CLIM-1837).
+        # The values come from the database as stored, so they are not validated again.
+        return [
+            ObservationBase.model_construct(period=period, org_unit=org_unit, value=value, feature_name=feature_name)
+            for period, org_unit, value, feature_name in self.session.connection().execute(expr)
+        ]
+
+    def missing_value_counts(self, dataset_id: int) -> dict[str, int]:
+        """Count the missing (``None`` or NaN) values of each feature, computed in the database.
+
+        Features without a missing value are left out.
+        """
+        expr = (
+            select(Observation.feature_name, func.count())
+            .where(
+                Observation.dataset_id == dataset_id,
+                or_(col(Observation.value).is_(None), col(Observation.value) == float("nan")),
+            )
+            .group_by(Observation.feature_name)
+        )
+        return {name: count for name, count in self.session.exec(expr).all() if name is not None}
 
     def feature_values(
         self,

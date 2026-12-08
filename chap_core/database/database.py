@@ -24,7 +24,8 @@ from ..models import ModelTemplate
 from ..models.configured_model import ConfiguredModel
 from ..models.external_chapkit_model import ExternalChapkitModelTemplate
 from ..services.model_marketplace import RESERVED_CONFIG_KEYS
-from .dataset_tables import DataSet, Observation
+from .dataset_manager import DataSetManager
+from .dataset_tables import DataSet
 from .model_spec_tables import ModelSpecRead
 from .model_templates_and_config_tables import (
     ConfiguredModelDB,
@@ -822,23 +823,16 @@ class SessionWrapper:
                 )
             )
         }
-        observations = self.session.exec(
-            select(Observation).where(
-                Observation.dataset_id == dataset_id,
-                Observation.feature_name == target_column,
-                col(Observation.value).is_not(None),
-            )
-        )
-        for obs in observations:
-            value = float(obs.value)  # type: ignore[arg-type]
-            if math.isnan(value):
+        for period, org_unit, stored in DataSetManager(self.session).feature_values(dataset_id, target_column):
+            if stored is None or math.isnan(stored):
                 continue
-            row = existing.get((obs.org_unit, obs.period))
+            value = float(stored)
+            row = existing.get((org_unit, period))
             if row is None:
                 row = PredictionSetupObservation(
                     prediction_setup_id=prediction_setup_id,
-                    org_unit=obs.org_unit,
-                    period=obs.period,
+                    org_unit=org_unit,
+                    period=period,
                     disease_cases=value,
                 )
             else:

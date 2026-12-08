@@ -934,14 +934,14 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
     Heavier than the listing — for casual browsing, prefer ``/datasets``. 404 if the id
     is unknown.
     """
-    # dataset = session.exec(select(DataSet).where(DataSet.id == dataset_id)).first()
     dataset = session.get(DataSet, dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    assert len(dataset.observations) > 0
-    for obs in dataset.observations:
+    observations = DataSetManager(session).observations(dataset_id)
+    assert len(observations) > 0
+    for obs in observations:
         obs.value = obs.value if obs.value is None or np.isfinite(obs.value) else None
-    return dataset
+    return DataSetWithObservations.model_validate(dataset.model_dump() | {"observations": observations})
 
 
 @router.post(
