@@ -149,7 +149,6 @@ from .dependencies import (
     check_masked_ranges_match,
     get_job_request,
     get_session,
-    get_settings,
     get_settings_manager,
     model_job_metadata,
     reject_mask_indicator_input,
@@ -954,7 +953,6 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
 def create_dataset(
     data: DatasetCreate,
     original_request: dict = Depends(get_job_request),
-    worker_settings=Depends(get_settings),
 ) -> JobResponse:
     """Import a dataset that carries just disease cases and population (no climate covariates inline), with polygons attached.
 
@@ -983,7 +981,6 @@ def create_dataset(
         data.name,
         masked_ranges=data.masked_ranges,
         target_column=data.target_column,
-        worker_config=worker_settings,
         **{JOB_REQUEST_KW: original_request},
     )
     return JobResponse(id=job.id)
@@ -1004,7 +1001,6 @@ async def create_dataset_from_files(
     dry_run: bool = Query(
         False, description="If True, only run validation and do not import the dataset", alias="dryRun"
     ),
-    worker_settings=Depends(get_settings),
 ) -> ImportSummaryResponse:
     """Import a dataset from two uploaded files: ``observations`` (Parquet) and ``locations`` (GeoParquet or GeoJSON).
 
@@ -1018,7 +1014,7 @@ async def create_dataset_from_files(
     queued import work as in ``POST /v1/analytics/make-dataset``.
     """
     uploads = await _read_dataset_file_parts(request)
-    return await run_in_threadpool(_import_dataset_files, uploads, dry_run, worker_settings)
+    return await run_in_threadpool(_import_dataset_files, uploads, dry_run)
 
 
 async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, bytes]]:
@@ -1069,9 +1065,7 @@ async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, byt
         await form.close()
 
 
-def _import_dataset_files(
-    uploads: dict[str, tuple[str, bytes]], dry_run: bool, worker_settings
-) -> ImportSummaryResponse:
+def _import_dataset_files(uploads: dict[str, tuple[str, bytes]], dry_run: bool) -> ImportSummaryResponse:
     """Read both files, turn them into a make-dataset request, and import it the same way."""
     observations_name = uploads["observations"][0]
     files = {
@@ -1111,7 +1105,7 @@ def _import_dataset_files(
     original_request = files | {
         "metadata": {"dataset": metadata.dataset.model_dump(mode="json"), "columns": sorted(metadata.columns)}
     }
-    return import_dataset(make_request, original_request, dry_run, worker_settings)
+    return import_dataset(make_request, original_request, dry_run)
 
 
 @router.post(
@@ -1965,7 +1959,6 @@ def run_prediction_setup(
     http_request: Request,
     original_request: dict = Depends(get_job_request),
     session: Session = Depends(get_session),
-    worker_settings=Depends(get_settings),
 ):
     """Run a forecast from a saved setup using observations supplied directly in the request body — the manual equivalent of what the cron schedule does automatically.
 
@@ -2056,7 +2049,6 @@ def run_prediction_setup(
         prediction_params=prediction_params,
         prediction_setup_id=prediction_setup_id,
         configured_model_id=setup.configured_model_id,
-        worker_config=worker_settings,
         **{
             JOB_REQUEST_KW: original_request,
             JOB_TYPE_KW: JobType.PREDICTION,
