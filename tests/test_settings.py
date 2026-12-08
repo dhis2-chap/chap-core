@@ -197,10 +197,10 @@ def test_yaml_merge_keys_still_work(config_file):
 
 
 def test_data_directory_and_dataset_storage(settings_from):
-    settings = settings_from(CHAP_DATA="/data", CHAP_DATASET_STORAGE="files")
+    settings = settings_from(CHAP_DATA="/data", CHAP_DATASET_STORAGE="file")
 
     assert settings.data == Path("/data")
-    assert settings.dataset_storage == "files"
+    assert settings.dataset_storage == "file"
 
 
 def test_datasets_are_stored_as_rows_in_data_by_default(monkeypatch):

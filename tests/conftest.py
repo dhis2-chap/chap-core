@@ -225,7 +225,7 @@ def dataset_file_storage(tmp_path, monkeypatch):
     """Store new datasets as files, in a data directory of their own. Returns the data directory."""
     data_dir = tmp_path / "data"
     monkeypatch.setenv("CHAP_DATA", str(data_dir))
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", "files")
+    monkeypatch.setenv("CHAP_DATASET_STORAGE", "file")
     return data_dir
 
 

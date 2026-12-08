@@ -16,10 +16,10 @@ from chap_core.spatio_temporal_data.converters import observations_to_dataframe,
 EXAMPLE_DATA = Path(__file__).parent.parent / "example_data"
 
 
-@pytest.fixture(params=["database", "files"])
+@pytest.fixture(params=["database", "file"])
 def dataset_id(request, engine, health_population_data):
     """A saved dataset, stored once as observation rows and once as files."""
-    if request.param == "files":
+    if request.param == "file":
         request.getfixturevalue("dataset_file_storage")
     else:
         request.getfixturevalue("monkeypatch").setenv("CHAP_DATASET_STORAGE", "database")

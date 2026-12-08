@@ -147,7 +147,7 @@ class DataSetManager(DbManager[DataSet]):
             created_manually=created_manually,
             **dataset_info.model_dump(),
         )
-        if get_settings().dataset_storage == "files":
+        if get_settings().dataset_storage == "file":
             return self._save_as_files(full_info, orig_dataset, polygons)
         dataset = DataSet(geojson=polygons, **full_info.model_dump())
         self.session.add(dataset)

@@ -73,7 +73,7 @@ def _comparable(value):
 def test_files_read_the_same_as_rows(engine, health_population_data, database_storage, monkeypatch, tmp_path):
     rows_id = _save(engine, health_population_data, "rows")
     monkeypatch.setenv("CHAP_DATA", str(tmp_path))
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", "files")
+    monkeypatch.setenv("CHAP_DATASET_STORAGE", "file")
     files_id = _save(engine, health_population_data, "files")
     with Session(engine) as session:
         manager = DataSetManager(session)
@@ -162,7 +162,7 @@ def test_dataset_endpoints_answer_the_same_for_files(
 ):
     rows_id = _save(file_engine, health_population_data, "same")
     monkeypatch.setenv("CHAP_DATA", str(tmp_path))
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", "files")
+    monkeypatch.setenv("CHAP_DATASET_STORAGE", "file")
     files_id = _save(file_engine, health_population_data, "same")
 
     def get_test_session():
