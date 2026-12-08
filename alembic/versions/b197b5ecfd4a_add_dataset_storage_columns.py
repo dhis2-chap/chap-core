@@ -36,6 +36,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the columns."""
+    """Drop the columns, refusing while a dataset is stored as files.
+
+    Without `storage_uri` such a dataset has no observations the older code can find.
+    """
+    stored_as_files = op.get_bind().execute(sa.text("SELECT count(*) FROM dataset WHERE storage_uri IS NOT NULL")).scalar_one()
+    if stored_as_files:
+        raise RuntimeError(
+            f"{stored_as_files} dataset(s) are stored as files, which the older version cannot read; "
+            "delete them before downgrading"
+        )
     for column in COLUMNS:
         op.drop_column("dataset", column)

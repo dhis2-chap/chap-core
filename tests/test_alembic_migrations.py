@@ -862,3 +862,28 @@ def test_migrations_add_every_model_column_after_the_generic_schema_revision(eng
         diffs = compare_metadata(MigrationContext.configure(conn), SQLModel.metadata)
     missing_columns = [(diff[2], diff[3].name) for diff in diffs if diff[0] == "add_column"]
     assert missing_columns == []
+
+
+@pytest.mark.slow
+def test_dataset_storage_downgrade_is_refused_while_a_dataset_is_stored_as_files(engine):
+    from alembic import command
+    from sqlmodel import Session
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    SQLModel.metadata.create_all(engine)
+    cfg = _make_alembic_cfg(engine)
+    command.stamp(cfg, "head")
+    with Session(engine) as session:
+        session.add(DataSet(name="stored as files", storage_uri="file:datasets/0123abcd"))
+        session.commit()
+
+    with pytest.raises(RuntimeError, match="stored as files"):
+        command.downgrade(cfg, "c7d8e9f0a1b2")
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM dataset"))
+    command.downgrade(cfg, "c7d8e9f0a1b2")
+    assert "storage_uri" not in {column["name"] for column in sa.inspect(engine).get_columns("dataset")}
+    command.upgrade(cfg, "head")
