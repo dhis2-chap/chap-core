@@ -14,10 +14,21 @@ Follow these steps if you already have Chap Core installed and want to update to
 
 **Important:** Before upgrading, create a backup of your database to prevent data loss in case of issues.
 
+With file storage on (see the note below), Chap stores the observations of a dataset as files in the `datasets` volume, and the database holds the rows that point at them. A backup is then the database dump and the `datasets` volume taken together: stop the API and the worker first, so that no dataset is added between the two.
+
 ```console
+# Stop the services that write datasets
+docker compose stop chap worker
+
 # Create a backup of the PostgreSQL database
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup_$(date +%Y%m%d_%H%M%S).sql
+
+# Create a backup of the dataset files
+docker compose run --rm --no-deps -T --entrypoint tar worker -C /data -cf - datasets > datasets_$(date +%Y%m%d_%H%M%S).tar
 ```
+
+!!! note "Datasets stored as files"
+    From this version, `compose.yml` mounts a new `datasets` volume at `/data/datasets` in the API and the worker. Datasets are still stored in the database by default. Set `dataset_storage: file` in `chap-server.yml` (or `CHAP_DATASET_STORAGE=file`) to write new datasets there as Parquet files instead; datasets imported before that stay in the database and are read from there. File storage needs the Chap images from this version or later, which run the API and the worker as the same user.
 
 ## 2. Update the Repository
 
@@ -134,6 +145,9 @@ docker compose -f compose.yml -f compose.marketplace.yml up -d postgres
 # Wait for postgres to initialize, then restore the backup
 
 cat backup_20241023_120000.sql | docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"'
+
+# Restore the dataset files taken with the same backup
+cat datasets_20241023_120000.tar | docker compose -f compose.yml -f compose.marketplace.yml run --rm --no-deps -T --entrypoint tar worker -C /data -xf -
 
 # Start all services
 docker compose -f compose.yml -f compose.marketplace.yml up --build

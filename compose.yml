@@ -10,6 +10,7 @@ services:
       CELERY_BROKER: redis://redis:6379/0
       CHAP_LOGS_DIR: /data/logs
       CHAP_RUNS_DIR: /data/runs
+      CHAP_DATA: /data
       CHAP_ROOT_PATH: ${CHAP_ROOT_PATH:-}
       CHAP_API_TOKEN: ${CHAP_API_TOKEN:-}
       # Gates chapkit service registration. Unset leaves the service registry open.
@@ -30,6 +31,9 @@ services:
       - type: volume
         source: logs
         target: /data/logs
+      - type: volume
+        source: datasets
+        target: /data/datasets
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
@@ -73,6 +77,7 @@ services:
       UV_CACHE_DIR: /data/uv
       CHAP_LOGS_DIR: /data/logs
       CHAP_RUNS_DIR: /data/runs
+      CHAP_DATA: /data
       PYTENSOR_FLAGS: "base_compiledir=/data/pytensor"
     networks:
       - default
@@ -95,6 +100,9 @@ services:
       - type: volume
         source: runs
         target: /data/runs
+      - type: volume
+        source: datasets
+        target: /data/datasets
       - type: volume
         source: renv
         target: /data/renv
@@ -154,6 +162,7 @@ volumes:
   uv: {}
   pytensor: {}
   runs: {}
+  datasets: {}
 
 networks:
   # redis and postgres live here, off the default network, so model services
