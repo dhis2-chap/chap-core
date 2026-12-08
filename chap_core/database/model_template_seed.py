@@ -2,7 +2,7 @@ import logging
 from typing import cast
 
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import col, select
+from sqlmodel import col, or_, select
 
 from chap_core.exceptions import ModelTemplateRevisionConflict
 from chap_core.model_spec import PeriodType
@@ -138,21 +138,27 @@ def seed_builtin_models(wrapper: SessionWrapper) -> None:
 
 
 # These ran in the worker's own R-INLA, which the worker image no longer has.
-RETIRED_GIT_TEMPLATE_NAMES = ("chap_ewars_monthly", "chap_ewars_weekly", "ewars_template")
+RETIRED_GIT_TEMPLATE_URLS = (
+    "https://github.com/dhis2-chap/chap_auto_ewars",
+    "https://github.com/dhis2-chap/chap_auto_ewars_weekly",
+    "https://github.com/dhis2-chap/ewars_template",
+)
 
 
 def archive_retired_git_templates(wrapper: SessionWrapper) -> None:
-    """Archive the retired templates in a database that was seeded while they were still configured."""
+    """Archive the retired templates in a database that was seeded while they were still configured.
+
+    They are matched on the repository they were seeded from, so a template that reuses
+    one of their names from another source is left alone.
+    """
     retired = wrapper.session.exec(
         select(ModelTemplateDB).where(
             col(ModelTemplateDB.archived).is_(False),
-            col(ModelTemplateDB.uses_chapkit).is_(False),
-            col(ModelTemplateDB.name).in_(RETIRED_GIT_TEMPLATE_NAMES),
+            or_(*(col(ModelTemplateDB.source_url).startswith(f"{url}@") for url in RETIRED_GIT_TEMPLATE_URLS)),
         )
     ).all()
     for template in retired:
-        if not template.archived:
-            wrapper.archive_model_template(cast("int", template.id), all_versions=True)
+        wrapper.archive_model_template(cast("int", template.id))
 
 
 def seed_configured_models_from_config_dir(

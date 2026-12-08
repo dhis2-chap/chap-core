@@ -442,10 +442,13 @@ def test_add_model_template_from_url(engine, url):
 def test_retired_git_templates_are_archived(engine):
     with SessionWrapper(engine) as session:
         retired_id = session.add_or_update_model_template(
-            ModelTemplateDB(name="ewars_template", version="v6", source_url="https://github.com/example/ewars@abc")
+            ModelTemplateDB(
+                name="ewars_template", version="v6", source_url="https://github.com/dhis2-chap/ewars_template@abc"
+            )
         )
+        # The same name from another repository is somebody else's model.
         kept_id = session.add_or_update_model_template(
-            ModelTemplateDB(name="other_model", version="v1", source_url="https://github.com/example/other@abc")
+            ModelTemplateDB(name="ewars_template", version="fork", source_url="https://github.com/example/fork@abc")
         )
         archive_retired_git_templates(session)
         assert session.get_model_template(retired_id).archived
