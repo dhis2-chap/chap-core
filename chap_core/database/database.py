@@ -107,6 +107,14 @@ def _create_engine() -> Engine | None:
     return engine
 
 
+def _check_template_identity(template_db: ModelTemplateDB, loaded_config: ModelTemplateConfigV2) -> None:
+    if loaded_config.name != template_db.name or loaded_config.version != template_db.version:
+        raise ValueError(
+            "Executable model template does not match the stored template identity: "
+            f"expected {template_db.name}: {template_db.version}, got {loaded_config.name}: {loaded_config.version}"
+        )
+
+
 class SessionWrapper:
     """
     This is a wrapper around data access operations.
@@ -626,39 +634,15 @@ class SessionWrapper:
             raise ValueError(f"Configured model with id {configured_model_id} not found")
         if configured_model.name == "naive_model":
             return NaiveEstimator()  # type: ignore[return-value]
-        template_name = configured_model.model_template.name
         logger.info(f"Configured model: {configured_model}, template: {configured_model.model_template}")
-        ignore_env = (
-            template_name.startswith("chap_ewars") or template_name == "ewars_template"
-        )  # TODO: seems hacky, how to fix?
-
-        if configured_model.uses_chapkit:
-            source_url = self._resolve_chapkit_live_source_url(
-                service_id=template_name,
-                stored_source_url=configured_model.model_template.source_url,
-                template=configured_model.model_template,
-            )
-            logger.info(f"Assuming chapkit model at {source_url}")
-            assert source_url is not None
-            template = ExternalChapkitModelTemplate(source_url)
-            # The service can change its code while CHAP runs, so check the revision it
-            # reports now against the one this template was stored from.
-            conflict = chapkit_revision_conflict(configured_model.model_template, template.get_reported_source_digest())
-            if conflict is not None:
-                template.close()
-                raise conflict
-            logger.info(f"template: {template}")
-            logger.info(f"configured_model: {configured_model}")
-            return template.get_model(configured_model, prediction_length=prediction_length)  # type: ignore[arg-type, return-value]
-        else:
-            logger.info(f"Loading model from {configured_model.model_template.source_url}")
-            return cast(
-                "ConfiguredModel",
-                ModelTemplate.from_directory_or_github_url(
-                    configured_model.model_template.source_url,
-                    ignore_env=ignore_env,
-                ).get_model(configured_model, prediction_length=prediction_length),  # type: ignore[arg-type]
-            )
+        # The configured model's own flag decides: templates seeded from a config directory do not carry it.
+        template = self._load_model_template_code(
+            configured_model.model_template, uses_chapkit=configured_model.uses_chapkit, check_identity=False
+        )
+        return cast(
+            "ConfiguredModel",
+            template.get_model(configured_model, prediction_length=prediction_length),  # type: ignore[arg-type]
+        )
 
     def get_model_template(self, model_template_id: int) -> ModelTemplateDB:
         model_template = self.session.get(ModelTemplateDB, model_template_id)
@@ -675,51 +659,56 @@ class SessionWrapper:
         """
         logger.info(f"Getting model template with id {model_template_id}")
         template_db = self.get_model_template(model_template_id)
+        if template_db.name == "naive_model":
+            raise ValueError("The naive model has no executable template; use get_configured_model_with_code() instead")
+        return self._load_model_template_code(template_db, uses_chapkit=template_db.uses_chapkit, check_identity=True)
 
-        if template_db.uses_chapkit:
+    def _load_model_template_code(
+        self, template_db: ModelTemplateDB, *, uses_chapkit: bool, check_identity: bool
+    ) -> ModelTemplate | ExternalChapkitModelTemplate:
+        """Load the code of a stored template, refusing a chapkit service that reports another revision.
+
+        With ``check_identity``, the name and version the code reports must also be the stored ones
+        for chapkit and built-in templates.
+        """
+        if uses_chapkit:
             source_url = self._resolve_chapkit_live_source_url(
                 service_id=template_db.name,
                 stored_source_url=template_db.source_url,
                 template=template_db,
             )
             if not source_url:
-                raise ValueError(f"Model template {model_template_id} has no source URL")
+                raise ValueError(f"Model template {template_db.id} has no source URL")
             logger.info("Loading Chapkit template at %s", source_url)
             chapkit_template = ExternalChapkitModelTemplate(source_url)
             try:
-                loaded_config, reported_digest = chapkit_template.get_model_template_config_with_digest()
+                # The service can change its code while CHAP runs, so check the revision it
+                # reports now against the one this template was stored from.
+                if check_identity:
+                    loaded_config, reported_digest = chapkit_template.get_model_template_config_with_digest()
+                else:
+                    loaded_config, reported_digest = None, chapkit_template.get_reported_source_digest()
                 conflict = chapkit_revision_conflict(template_db, reported_digest)
                 if conflict is not None:
                     raise conflict
-                if loaded_config.name != template_db.name or loaded_config.version != template_db.version:
-                    raise ValueError(
-                        "Executable model template does not match the stored template identity: "
-                        f"expected {template_db.name}: {template_db.version}, got {loaded_config.name}: {loaded_config.version}"
-                    )
+                if loaded_config is not None:
+                    _check_template_identity(template_db, loaded_config)
             except Exception:
                 chapkit_template.close()
                 raise
             return chapkit_template
 
         source_url = template_db.source_url
-        if template_db.name == "naive_model":
-            raise ValueError("The naive model has no executable template; use get_configured_model_with_code() instead")
         if not source_url:
-            raise ValueError(f"Model template {model_template_id} has no source URL")
+            raise ValueError(f"Model template {template_db.id} has no source URL")
+        # TODO: seems hacky, how to fix?
         ignore_env = template_db.name.startswith("chap_ewars") or template_db.name == "ewars_template"
         logger.info(f"Loading model template from {source_url}")
         template = ModelTemplate.from_directory_or_github_url(source_url, ignore_env=ignore_env)
-
         # Built-in models have fixed names and versions.
         # Git models can override both, but use a pinned commit.
-        if source_url.startswith(BUILTIN_SOURCE_PREFIX):
-            loaded_config = template.model_template_config
-            if loaded_config.name != template_db.name or loaded_config.version != template_db.version:
-                raise ValueError(
-                    "Executable model template does not match the stored template identity: "
-                    f"expected {template_db.name}: {template_db.version}, "
-                    f"got {loaded_config.name}: {loaded_config.version}"
-                )
+        if check_identity and source_url.startswith(BUILTIN_SOURCE_PREFIX):
+            _check_template_identity(template_db, template.model_template_config)
         return template
 
     def add_backtest(self, backtest: Backtest, forecast_rows: list[dict] | None = None, *, commit: bool = True) -> None:
