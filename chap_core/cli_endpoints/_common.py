@@ -159,8 +159,10 @@ def locations_file_names(observations_name: str) -> list[str]:
     return [f"{head}locations{tail}{suffix}" for suffix in (".parquet", ".geojson")]
 
 
-def resolve_csv_path(dataset_csv: str | Path) -> tuple[Path, Path | None]:
+def resolve_csv_path(dataset_csv: str | Path, find_locations: bool = True) -> tuple[Path, Path | None]:
     """If dataset_csv is a URL, download it and return local path + optional locations path.
+
+    With `find_locations` False (the locations file is given separately), only the dataset is downloaded.
 
     For local paths, returns the path unchanged with no locations path.
     For URLs, downloads the file using pooch and also attempts to download its locations: for a
@@ -175,6 +177,8 @@ def resolve_csv_path(dataset_csv: str | Path) -> tuple[Path, Path | None]:
 
     logger.info(f"Downloading dataset from URL: {dataset_csv}")
     local_path = Path(pooch.retrieve(dataset_csv, known_hash=None))
+    if not find_locations:
+        return local_path, None
 
     if is_parquet_file(local_path):
         # Keep the query string, as the CSV branch does, for URLs that carry a token in it.

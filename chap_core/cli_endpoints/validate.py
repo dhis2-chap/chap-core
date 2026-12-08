@@ -87,7 +87,7 @@ def validate_cmd(
         with open(data_source_mapping) as f:
             column_mapping = json.load(f)
 
-    csv_path, url_geojson_path = resolve_csv_path(dataset_csv)
+    csv_path, url_geojson_path = resolve_csv_path(dataset_csv, find_locations=locations is None)
     try:
         raw_df, _ = read_dataset_table(csv_path, column_mapping)
     except ValueError as e:

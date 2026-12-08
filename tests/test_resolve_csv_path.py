@@ -64,3 +64,15 @@ def test_resolve_csv_path_parquet_url_keeps_the_query_for_locations(tmp_path):
 
     assert (path, found) == (observations, locations)
     assert requested[1] == "https://example.com/d/locations.parquet?token=abc"
+
+
+def test_resolve_csv_path_url_without_finding_locations(tmp_path, caplog):
+    csv_file = tmp_path / "data.csv"
+    csv_file.write_text("a,b\n1,2\n")
+
+    with patch("pooch.retrieve", return_value=str(csv_file)) as mock_retrieve:
+        path, geojson = resolve_csv_path("https://example.com/data.csv", find_locations=False)
+
+    assert (path, geojson) == (csv_file, None)
+    assert mock_retrieve.call_count == 1
+    assert "No locations file found" not in caplog.text

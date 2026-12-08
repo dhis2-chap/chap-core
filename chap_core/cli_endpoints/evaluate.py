@@ -237,7 +237,7 @@ def _run_eval(
             column_mapping = json.load(f)
 
     data_config = load_data_configuration(data_configuration)
-    csv_path, url_geojson_path = resolve_csv_path(dataset_csv)
+    csv_path, url_geojson_path = resolve_csv_path(dataset_csv, find_locations=locations is None)
     geojson_path = locations or url_geojson_path or discover_geojson(csv_path)
     dataset = load_dataset_from_csv(csv_path, geojson_path, column_mapping, data_config)
     dataset, _ = EvaluationSetup.resolve(dataset, backtest_params)
