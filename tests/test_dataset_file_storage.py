@@ -105,15 +105,37 @@ def test_a_dataset_stored_as_files_has_a_folder_and_no_rows(engine, health_popul
     assert datetime.datetime.fromisoformat(manifest["created"]).utcoffset() == datetime.timedelta(0)
 
 
-def test_a_failed_commit_leaves_no_folder(engine, health_population_data, dataset_file_storage, monkeypatch):
-    def fail():
-        raise RuntimeError("database down")
+def test_a_failure_before_the_commit_leaves_no_folder(
+    engine, health_population_data, dataset_file_storage, monkeypatch
+):
+    def fail(_):
+        raise RuntimeError("bad row")
 
     with Session(engine) as session:
-        monkeypatch.setattr(session, "commit", fail)
+        monkeypatch.setattr(session, "add", fail)
         with pytest.raises(RuntimeError):
             DataSetManager(session).save_dataset(DataSetCreateInfo(name="files"), health_population_data, None)
     assert list((dataset_file_storage / "datasets").iterdir()) == []
+
+
+def test_a_commit_that_fails_after_storing_the_row_keeps_its_folder(
+    engine, health_population_data, dataset_file_storage, monkeypatch
+):
+    """The connection can drop after Postgres has committed, so a failed commit must not remove the files."""
+    with Session(engine) as session:
+        commit = session.commit
+
+        def commit_then_fail():
+            commit()
+            raise RuntimeError("connection lost")
+
+        monkeypatch.setattr(session, "commit", commit_then_fail)
+        with pytest.raises(RuntimeError):
+            DataSetManager(session).save_dataset(DataSetCreateInfo(name="files"), health_population_data, None)
+    with Session(engine) as session:
+        dataset = session.exec(select(DataSet).where(DataSet.name == "files")).one()
+        assert dataset.storage_uri is not None
+        assert dataset_store.folder_of(dataset.storage_uri).is_dir()
 
 
 def test_deleting_a_dataset_removes_its_folder(engine, health_population_data, dataset_file_storage):

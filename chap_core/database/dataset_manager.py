@@ -185,10 +185,17 @@ class DataSetManager(DbManager[DataSet]):
                 **full_info.model_dump(),
             )
             self.session.add(dataset)
-            self.session.commit()
         except BaseException:
             self.session.rollback()
             dataset_store.remove_dataset_folder(stored.storage_uri)
+            raise
+        try:
+            self.session.commit()
+        except BaseException:
+            # The row may have committed before the error, so its folder stays. One that no row
+            # points at is reported by orphan_dataset_folders, never removed.
+            self.session.rollback()
+            logger.warning("Saving a dataset failed at commit; its folder %s is kept", stored.storage_uri)
             raise
         assert dataset.id is not None
         return dataset.id
