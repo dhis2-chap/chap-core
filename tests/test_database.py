@@ -15,6 +15,7 @@ from chap_core.database.datasets_seed import seed_example_datasets
 from chap_core.database.model_template_seed import (
     add_configured_model,
     add_model_template_from_url,
+    archive_retired_git_templates,
     seed_configured_models_from_config_dir,
 )
 from chap_core.database.model_spec_tables import ModelSpecRead
@@ -43,8 +44,6 @@ logger = logging.getLogger(__name__)
 template_urls = [
     "https://github.com/sandvelab/monthly_ar_model@7c40890df749506c72748afda663e0e1cde4e36a",
     "https://github.com/knutdrand/weekly_ar_model@15cc39068498a852771c314e8ea989e6b555b8a5",
-    "https://github.com/dhis2-chap/chap_auto_ewars@0c41b1d9bd187521e62c58d581e6f5bd5127f7b5",
-    "https://github.com/dhis2-chap/chap_auto_ewars_weekly@51c63a8581bc29bdb40e788a83f701ed30cca83f",
 ]
 
 
@@ -438,6 +437,19 @@ def test_add_model_template_from_url(engine, url):
         )
         external_model = session.get_configured_model_with_code(configured_model_id)
         assert isinstance(external_model, ExternalModel)
+
+
+def test_retired_git_templates_are_archived(engine):
+    with SessionWrapper(engine) as session:
+        retired_id = session.add_or_update_model_template(
+            ModelTemplateDB(name="ewars_template", version="v6", source_url="https://github.com/example/ewars@abc")
+        )
+        kept_id = session.add_or_update_model_template(
+            ModelTemplateDB(name="other_model", version="v1", source_url="https://github.com/example/other@abc")
+        )
+        archive_retired_git_templates(session)
+        assert session.get_model_template(retired_id).archived
+        assert not session.get_model_template(kept_id).archived
 
 
 def test_add_model_template_from_url_name_override(engine, model_template_yaml_config, monkeypatch):

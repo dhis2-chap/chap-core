@@ -137,10 +137,30 @@ def seed_builtin_models(wrapper: SessionWrapper) -> None:
     wrapper.session.commit()
 
 
+# These ran in the worker's own R-INLA, which the worker image no longer has.
+RETIRED_GIT_TEMPLATE_NAMES = ("chap_ewars_monthly", "chap_ewars_weekly", "ewars_template")
+
+
+def archive_retired_git_templates(wrapper: SessionWrapper) -> None:
+    """Archive the retired templates in a database that was seeded while they were still configured."""
+    retired = wrapper.session.exec(
+        select(ModelTemplateDB).where(
+            col(ModelTemplateDB.archived).is_(False),
+            col(ModelTemplateDB.uses_chapkit).is_(False),
+            col(ModelTemplateDB.name).in_(RETIRED_GIT_TEMPLATE_NAMES),
+        )
+    ).all()
+    for template in retired:
+        if not template.archived:
+            wrapper.archive_model_template(cast("int", template.id), all_versions=True)
+
+
 def seed_configured_models_from_config_dir(
     session, directory=get_config_path() / "configured_models", skip_chapkit_models=False
 ):
     wrapper = SessionWrapper(session=session)
+    # Before seeding, so that a deployment that still lists one of them in its own config keeps it.
+    archive_retired_git_templates(wrapper)
     configured_models = parse_local_model_config_from_directory(directory)
     for config in configured_models:
         if config.uses_chapkit:
