@@ -13,6 +13,7 @@ from chap_core.database.dataset_tables import (
     Observation,
 )
 from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelTemplateRole, ModelTemplateDB
+from chap_core.database.settings import SettingsManager
 from chap_core.database.tables import (
     Backtest,
     BacktestRead,
@@ -1030,6 +1031,23 @@ def test_create_hpo_backtest_queues_job(override_session, seeded_session, monkey
         "name": "HPO test",
         "modelTemplateId": template.id,
         "backtestSpecificationId": specification.id,
+    }
+    # A search space that does not match the template's user options is rejected before queueing.
+    template.user_options = {}
+    seeded_session.add(template)
+    seeded_session.commit()
+    response = client.post("/v1/analytics/create-hpo-backtest", json=payload)
+    assert response.status_code == 422, response.text
+    assert "test_parameter: not an option of this model" in response.json()["detail"]
+    assert worker.queued == []
+
+    template.user_options = {"test_parameter": {"type": "integer"}}
+    seeded_session.add(template)
+    seeded_session.commit()
+    payload = {
+        "name": "HPO test",
+        "modelTemplateId": template.id,
+        "backtestSpecificationId": specification.id,
         "additionalContinuousCovariates": [],
         "nTrials": 2,
     }
@@ -1145,6 +1163,9 @@ def test_run_hpo_backtest_persists_selected_configuration_under_existing_specifi
             additional_continuous_covariates=["population"],
             n_trials=2,
         )
+        # The stored settings put mae first, so HPO optimizes mae instead of the code default.
+        settings_manager = SettingsManager(session.session)
+        settings_manager.update(settings_manager.get().model_copy(update={"metric_sort_order": ["mae"]}))
         original_model_ids = set(session.session.exec(select(ConfiguredModelDB.id)).all())
         backtest_id = run_hpo_backtest(request, session=session)
 
@@ -1153,6 +1174,7 @@ def test_run_hpo_backtest_persists_selected_configuration_under_existing_specifi
         assert optimizer_args["configuration"].additional_continuous_covariates == ["population"]
         assert optimizer_args["options"].mode == wf.EstimatorMode.HPO
         assert optimizer_args["options"].max_trials == 2
+        assert optimizer_args["options"].metric == "mae"
         for field in ("n_periods", "n_splits", "stride", "n_retrain", "future_weather_provider"):
             assert getattr(optimizer_args["backtest_params"], field) == getattr(specification, field)
         evaluation_args = captured["evaluation"]

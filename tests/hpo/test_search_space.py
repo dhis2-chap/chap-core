@@ -8,6 +8,7 @@ import yaml
 from chap_core.hpo.search_space import (
     Float,
     Int,
+    search_space_errors,
     search_space_from_config,
     serialize_search_space,
     validate_search_space,
@@ -143,3 +144,25 @@ def test_serialize_search_space_produces_json_safe_explicit_specs() -> None:
         "rate": {"type": "float", "low": 1e-3, "high": 1.0, "step": None, "log": True},
     }
     json.dumps(serialized)
+
+
+def test_search_space_errors_reports_unknown_options_and_values_outside_the_schema() -> None:
+    """Every candidate value and both range bounds are checked against the option the parameter tunes."""
+    user_options = {
+        "depth": {"type": "integer", "minimum": 1},
+        "optional_depth": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "nullable_depth": {"type": ["integer", "null"]},
+        "rate": {"type": "number"},
+        "solver": {"enum": ["adam", "sgd"]},
+    }
+    valid = {"depth": Int(1, 10), "rate": Float(0.001, 0.1, log=True), "solver": ["adam", "sgd"]}
+    invalid = {"depth": Int(0, 10), "rate": [0.1, "fast"], "solver": ["adam", "lbfgs"], "typo": [1, 2]}
+
+    assert search_space_errors(valid, user_options) == []
+    for name in ("depth", "optional_depth", "nullable_depth"):
+        assert search_space_errors({name: Float(1, 10)}, user_options) == [
+            f"{name}: a float range cannot tune an integer option"
+        ]
+    errors = search_space_errors(invalid, user_options)
+    assert [error.split(":")[0] for error in errors] == ["depth", "rate", "solver", "typo"]
+    assert errors[-1] == "typo: not an option of this model"

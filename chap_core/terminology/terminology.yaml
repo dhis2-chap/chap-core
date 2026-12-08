@@ -1,8 +1,8 @@
 # Copy of terminology.yaml from https://github.com/dhis2-chap/user-stories, synced by
 # scripts/sync_terminology.py. Do not edit it here: change a term with a pull
 # request to dhis2-chap/user-stories.
-# source-commit: c3780135e8cd372efdf9574d6fdee5c33e8fe16f
-# source-date: 2026-12-03T11:53:05Z
+# source-commit: 1d8d3b45bf3471b14f635003d1e1864c342799f7
+# source-date: 2026-12-04T10:38:39Z
 
 # The Chap team's terminology: the names we use for Chap and its parts, and what
 # we mean by the words we use about models and evaluation. This file is the one
@@ -239,6 +239,30 @@
     probabilistic forecasts.
   see_also: [forecast, calibration]
 
+- id: prediction-setup
+  term: Prediction setup
+  group: Models
+  status: proposed
+  definition: >-
+    A saved, named setup for making predictions again and again with a
+    configured model that has been evaluated. It is made from one evaluation
+    and keeps that evaluation's configured model, locations and data sources.
+  details: >-
+    `PredictionSetup` in chap-core, linked one-to-one to the backtest it was
+    made from: a backtest has at most one. It is created with a name and,
+    optionally, a cron schedule, the DHIS2 data elements each forecast quantile
+    goes to, and an alert policy (a "signal policy" in the Modeling App). The
+    configured model, org units, data sources, period type and start period are
+    copied from the backtest and its dataset when it is created. Predictions
+    are run from it by hand or on its schedule. chap-core stores and checks the
+    schedule but does not run it: that takes a separate scheduler. chap-core
+    compares the model's performance on the predictions with the backtest's,
+    against a baseline model.
+    In the Modeling App it is made with "Create prediction setup" on an
+    evaluation, or as the last step of a decision support setup.
+  aliases: [PredictionSetup]
+  see_also: [configured-model, backtest, evaluation-setup, decision-support-setup]
+
 - id: baseline-model
   term: Baseline model
   group: Models
@@ -292,9 +316,9 @@
   details: >-
     The broad term, used for any assessment of model performance, also when
     several models are compared side by side. We say "evaluation", not
-    "benchmark" or "benchmarking".
-  avoid: [benchmark, benchmarking]
-  see_also: [backtest, baseline-model, comparison-model]
+    "benchmarking". "Benchmark" has its own entry and is under discussion.
+  avoid: [benchmarking]
+  see_also: [backtest, benchmark, baseline-model, comparison-model]
 
 - id: backtest
   term: Backtest
@@ -363,6 +387,91 @@
     in `chap_core/api_types.py`).
   aliases: [time-series cross-validation]
   see_also: [backtest, pretended-now-point]
+
+- id: backtest-parameters
+  term: Backtest parameters
+  group: Evaluation
+  status: proposed
+  definition: >-
+    The settings that decide how a backtest is run: how far ahead the model
+    forecasts, from how many points in the past, and where its weather data for
+    the forecast periods comes from.
+  details: >-
+    `BacktestParams` in chap-core, with five fields. `n_periods` ("Forecast
+    periods", default 3) is the number of periods forecast at each split.
+    `n_splits` ("Number of splits", default 7) is the number of pretended
+    now-points the model forecasts from. `stride` ("Step between splits",
+    default 1) is the number of periods between one split and the next.
+    `n_retrain` ("Number of training runs", default 1) is how many times the
+    model is trained, evenly spaced across the splits; it cannot exceed
+    `n_splits`. `future_weather_provider` ("Future-weather provider") is the
+    source of weather data for each forecast window: use the same provider for
+    backtesting and prediction, so the scores reflect how the model will be
+    used. A request that leaves a value out gets it from the installation's
+    stored settings. With a dataset and a target column they make up an
+    evaluation setup.
+  aliases: [BacktestParams]
+  see_also: [backtest, rolling-origin-evaluation, pretended-now-point, evaluation-setup]
+
+- id: evaluation-setup
+  term: Evaluation setup
+  group: Evaluation
+  status: proposed
+  definition: >-
+    The data and the backtest parameters an evaluation is run with. Models
+    evaluated under the same evaluation setup can be compared directly.
+  details: >-
+    Two classes in chap-core. `EvaluationSetup` holds what is scored, without
+    the dataset: the backtest parameters (`n_periods`, `n_splits`, `stride`,
+    `n_retrain`, `future_weather_provider`), the target column and the org
+    units evaluated. `BacktestSpecification` is the stored form: the same
+    fields with the dataset they apply to. chap-core keeps one row for each
+    distinct dataset, target column and set of parameters and never changes it.
+    It is not created on its own: chap-core saves it when a backtest with a new
+    combination is started. The REST API lists them under
+    `/v1/crud/backtest-specifications`. The Modeling App does not use the words
+    "evaluation setup": it shows each backtest specification as a "benchmark",
+    with the model runs under it.
+  aliases: [EvaluationSetup, backtest specification, BacktestSpecification]
+  see_also: [backtest, evaluation, backtest-parameters, benchmark, decision-support-setup]
+
+- id: benchmark
+  term: Benchmark
+  group: Evaluation
+  status: proposed
+  definition: >-
+    Several models evaluated on the same data with the same backtest
+    parameters, so that their results can be compared.
+  note: >-
+    Under discussion. We mainly say "evaluation", and whether "benchmark"
+    stays as a word of its own is not decided.
+  details: >-
+    In the Modeling App, the Benchmarks page lists one benchmark for each
+    evaluation setup, with the model runs under it. In chap-core, a backtest
+    specification with several backtests under it is a benchmark. For the
+    activity we say "evaluation", not "benchmarking".
+  see_also: [evaluation, evaluation-setup, backtest-parameters]
+
+- id: decision-support-setup
+  term: Decision support setup
+  group: Evaluation
+  status: proposed
+  definition: >-
+    A guided path in the Modeling App from DHIS2 data to a prediction setup, in
+    three steps: choose the decision and import its data, evaluate models, and
+    create the prediction setup.
+  note: Experimental. Called "guided setup" in the Modeling App's code.
+  details: >-
+    `GuidedSetupPage` and the route `/guided` in the Modeling App, shown to
+    users as "Decision support setup". One setup is one imported dataset, named
+    after the decision to support, with the backtest parameters its models are
+    evaluated with: an evaluation setup. Nothing is stored for the setup
+    itself. Its stage is read from the datasets, backtests and prediction
+    setups in chap-core, and everything it makes is also on the app's other
+    pages. One setup can lead to several prediction setups, one for each
+    evaluation chosen.
+  aliases: [guided setup, GuidedSetup]
+  see_also: [evaluation-setup, prediction-setup, modeling-app]
 
 - id: median-forecast
   term: Median forecast

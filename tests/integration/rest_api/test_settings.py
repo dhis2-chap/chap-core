@@ -195,3 +195,12 @@ def test_inline_backtest_uses_saved_defaults(
     assert response.status_code == 200, response.text
     params = analytics_worker.queued[0][2]["backtest_params"]
     assert BacktestParams(**params).model_dump(by_alias=True) == expected
+
+
+def test_hpo_metric_is_the_first_metric_in_the_order_that_can_be_an_objective():
+    """Coverage is not a proper scoring rule, so HPO skips it for the next metric in the order."""
+    settings = default_settings()
+    assert settings.hpo_metric() == settings.metric_sort_order[0]
+
+    settings = settings.model_copy(update={"metric_sort_order": ["coverage_10_90", "mae", "crps"]})
+    assert settings.hpo_metric() == "mae"

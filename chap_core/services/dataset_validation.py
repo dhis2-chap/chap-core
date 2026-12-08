@@ -127,10 +127,19 @@ def _check_location_completeness(raw_df: pd.DataFrame) -> list[ValidationIssue]:
     return issues
 
 
-def _check_required_covariates(dataset: DataSet, config: ModelTemplateConfigV2) -> list[ValidationIssue]:
-    """Check that all required covariates from the model config are present."""
+def missing_covariates(dataset: DataSet, covariates: list[str]) -> list[str]:
+    """The covariates that are not columns in the dataset, in the order given and without repeats.
+
+    Generated (``gen:``-prefixed) covariates are skipped, since they are computed from the data.
+    """
     from chap_core.feature_generators import GEN_PREFIX
 
+    dataset_fields = set(dataset.field_names())
+    return [c for c in dict.fromkeys(covariates) if not c.startswith(GEN_PREFIX) and c not in dataset_fields]
+
+
+def _check_required_covariates(dataset: DataSet, config: ModelTemplateConfigV2) -> list[ValidationIssue]:
+    """Check that all required covariates from the model config are present."""
     dataset_fields = set(dataset.field_names())
     issues = [
         ValidationIssue(
@@ -138,8 +147,7 @@ def _check_required_covariates(dataset: DataSet, config: ModelTemplateConfigV2) 
             message=f"Required covariate '{covariate}' not found in dataset. "
             f"Available fields: {sorted(dataset_fields)}",
         )
-        for covariate in config.required_covariates
-        if not covariate.startswith(GEN_PREFIX) and covariate not in dataset_fields
+        for covariate in missing_covariates(dataset, config.required_covariates)
     ]
     sample = next(iter(dataset.values()))
     issues.extend(
@@ -157,19 +165,12 @@ def _check_required_covariates(dataset: DataSet, config: ModelTemplateConfigV2) 
 def require_model_covariates(
     dataset: DataSet, required_covariates: list[str], additional_continuous_covariates: list[str]
 ) -> None:
-    """Raise if a covariate the model is configured to use is not a column in the dataset.
-
-    Generated (``gen:``-prefixed) covariates are skipped, since they are computed from the data.
-    """
-    from chap_core.feature_generators import GEN_PREFIX
-
-    dataset_fields = set(dataset.field_names())
-    expected = dict.fromkeys(required_covariates + additional_continuous_covariates)
-    missing = [c for c in expected if not c.startswith(GEN_PREFIX) and c not in dataset_fields]
+    """Raise if a covariate the model is configured to use is not a column in the dataset."""
+    missing = missing_covariates(dataset, required_covariates + additional_continuous_covariates)
     if missing:
         raise ValueError(
             f"Dataset is missing covariate(s) {missing} that the model is configured to use. "
-            f"Available fields: {sorted(dataset_fields)}"
+            f"Available fields: {sorted(dataset.field_names())}"
         )
 
 
