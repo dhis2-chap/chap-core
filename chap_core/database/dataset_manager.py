@@ -200,6 +200,9 @@ class DataSetManager(DbManager[DataSet]):
         so the selected periods do not need to be consecutive (an explicit, possibly
         non-contiguous ``periods`` list is allowed). Returns an empty list if the
         dataset does not exist or nothing matches the filters.
+
+        Reads through the session's connection, so pending ORM changes are not
+        autoflushed first, as in :meth:`feature_values`.
         """
         expr = _filtered_observation_query(
             dataset_id,
