@@ -1061,3 +1061,31 @@ class TestConfigCreationRollback:
             template.get_model({"user_option_values": {"n_lags": 3}})
 
         client.delete_config.assert_called_once_with(VALID_ULID_1)
+
+
+class TestTimePeriodSerialization:
+    @pytest.mark.parametrize(
+        "periods, freq, expected",
+        [
+            (["2024-01-01", "2024-01-08"], "W", ["2024-W01", "2024-W02"]),
+            (["2024-01", "2024-02"], "M", ["2024-01", "2024-02"]),
+        ],
+    )
+    def test_train_sends_periods_as_strings_for_every_location(self, periods, freq, expected):
+        import pandas as pd
+
+        wrapper = CHAPKitRestAPIWrapper("http://localhost:8000")
+        data = pd.DataFrame(
+            {
+                "time_period": [pd.Period(p, freq=freq) for p in periods] * 2,
+                "location": ["loc1", "loc1", "loc2", "loc2"],
+                "disease_cases": [1, 2, 3, 4],
+            }
+        )
+
+        with patch.object(wrapper, "_request", return_value=_mock_train_predict_response()) as mock_req:
+            wrapper.train("config-1", data, RunInfo(prediction_periods=1))
+
+        body = mock_req.call_args.kwargs["json"]["data"]
+        assert [row[body["columns"].index("time_period")] for row in body["data"]] == expected * 2
+        assert isinstance(data["time_period"].iloc[0], pd.Period)
