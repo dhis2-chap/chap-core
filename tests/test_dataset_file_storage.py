@@ -1,5 +1,6 @@
 """Datasets stored as Parquet files instead of observation rows (CLIM-2153)."""
 
+import datetime
 import json
 import os
 import time
@@ -101,6 +102,7 @@ def test_a_dataset_stored_as_files_has_a_folder_and_no_rows(engine, health_popul
     assert manifest["files"]["observations.parquet"]["sha256"] == dataset.sha256
     rows = sum(len(data.time_period) for data in health_population_data.values())
     assert manifest["files"]["observations.parquet"]["rows"] == rows
+    assert datetime.datetime.fromisoformat(manifest["created"]).utcoffset() == datetime.timedelta(0)
 
 
 def test_a_failed_commit_leaves_no_folder(engine, health_population_data, dataset_file_storage, monkeypatch):

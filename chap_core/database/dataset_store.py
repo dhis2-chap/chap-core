@@ -11,6 +11,7 @@ A folder is written under a temporary name and renamed when complete, and the ro
 after that, so a dataset never points at a half-written folder.
 """
 
+import datetime
 import hashlib
 import json
 import logging
@@ -24,7 +25,6 @@ from pathlib import Path
 import pyarrow.parquet as pq
 
 from chap_core.api_types import FeatureCollectionModel
-from chap_core.database.base_tables import utc_now
 from chap_core.file_io.dataset_files import (
     SPEC_VERSION,
     DatasetFileMetadata,
@@ -108,7 +108,8 @@ def write_dataset_folder(dataset: _DataSet, polygons: FeatureCollectionModel | N
         manifest = {
             "spec_version": SPEC_VERSION,
             "name": info.name,
-            "created": utc_now().isoformat(),
+            # With its offset, as the API writes times, so a reader never has to guess the zone.
+            "created": datetime.datetime.now(datetime.UTC).isoformat(),
             "files": files,
         }
         (temporary / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2))
