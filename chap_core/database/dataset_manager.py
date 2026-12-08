@@ -13,7 +13,7 @@ from typing import cast
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import func, insert, or_
+from sqlalchemy import delete, func, insert, or_
 from sqlmodel import col, select
 
 from chap_core.assessment.target_mask import (
@@ -381,4 +381,7 @@ class DataSetManager(DbManager[DataSet]):
                 f"Dataset {item_id} is still used by backtests {backtest_ids} "
                 f"and predictions {prediction_ids}; delete those first"
             )
-        super().delete_by_id(item_id)
+        # Bulk statements: session.delete would load every observation through the cascade (CLIM-2158).
+        self.session.exec(delete(Observation).where(col(Observation.dataset_id) == item_id))
+        self.session.exec(delete(DataSet).where(col(DataSet.id) == item_id))
+        self.session.commit()
