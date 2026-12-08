@@ -181,6 +181,15 @@ def test_find_all_and_delete_by_id(manager, dataset_id):
     assert manager.observations(dataset_id) == []  # observations cascade-deleted with the dataset
 
 
+def test_delete_by_id_keeps_other_datasets_observations(manager, dataset_id, health_population_data):
+    other_id = manager.save_dataset(DataSetCreateInfo(name="other"), health_population_data, None)
+    other_before = manager.observations(other_id)
+    manager.delete_by_id(dataset_id)
+    assert manager.find_by_id(dataset_id) is None
+    assert manager.observations(dataset_id) == []
+    assert manager.observations(other_id) == other_before
+
+
 def test_observations_to_dataframe_empty():
     df = observations_to_dataframe([])
     assert list(df.columns) == ["location", "time_period", "feature_name", "value"]
