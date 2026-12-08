@@ -58,6 +58,9 @@ _COLUMNS_ADDED_BY_MIGRATIONS = [
     ("alertpolicy", "no_alert_output_code"),
     ("dataset", "masked_ranges"),
     ("dataset", "target_column"),
+    ("dataset", "storage_uri"),
+    ("dataset", "sha256"),
+    ("dataset", "spec_version"),
 ]
 
 # Tables added by alembic migrations (not in the baseline schema).

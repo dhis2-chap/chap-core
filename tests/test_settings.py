@@ -194,3 +194,20 @@ def test_yaml_merge_keys_still_work(config_file):
 
     assert settings.debug is True
     assert settings.root_path == "/chap"
+
+
+def test_data_directory_and_dataset_storage(settings_from):
+    settings = settings_from(CHAP_DATA="/data", CHAP_DATASET_STORAGE="files")
+
+    assert settings.data == Path("/data")
+    assert settings.dataset_storage == "files"
+
+
+def test_datasets_are_stored_as_rows_in_data_by_default(monkeypatch):
+    monkeypatch.delenv("CHAP_DATA", raising=False)
+    monkeypatch.delenv("CHAP_DATASET_STORAGE", raising=False)
+
+    settings = ChapSettings()
+
+    assert settings.data == Path("data/")
+    assert settings.dataset_storage == "database"

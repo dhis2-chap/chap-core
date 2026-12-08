@@ -16,6 +16,7 @@ import pandas as pd
 from sqlalchemy import delete, func, insert, or_
 from sqlmodel import col, select
 
+from chap_core.api_types import FeatureCollectionModel
 from chap_core.assessment.target_mask import (
     MASK_INDICATOR_FIELD,
     check_target_column_allows_masking,
@@ -23,10 +24,13 @@ from chap_core.assessment.target_mask import (
 )
 from chap_core.database.base_tables import utc_now
 from chap_core.datatypes import FullData, create_tsdataclass
+from chap_core.file_io.dataset_files import DatasetInfo
 from chap_core.geometry import Polygons
+from chap_core.settings import get_settings
 from chap_core.time_period import Month, TimePeriod, Week
 
 from ..spatio_temporal_data.temporal_dataclass import DataSet as _DataSet
+from . import dataset_file_reader, dataset_store
 from .dataset_tables import (
     DataSet,
     DataSetCreateInfo,
@@ -143,6 +147,8 @@ class DataSetManager(DbManager[DataSet]):
             created_manually=created_manually,
             **dataset_info.model_dump(),
         )
+        if get_settings().dataset_storage == "files":
+            return self._save_as_files(full_info, orig_dataset, polygons)
         dataset = DataSet(geojson=polygons, **full_info.model_dump())
         self.session.add(dataset)
         self.session.flush()
@@ -154,6 +160,43 @@ class DataSetManager(DbManager[DataSet]):
             is not None
         )
         return dataset.id
+
+    def _save_as_files(self, full_info: DataSetInfo, orig_dataset: _DataSet, polygons: str | None) -> int:
+        """Write the dataset's folder, then commit the row that points at it.
+
+        If the row cannot be committed, the folder is removed again, so no dataset points at
+        missing files and no files are left without a dataset.
+        """
+        stored = dataset_store.write_dataset_folder(
+            orig_dataset,
+            FeatureCollectionModel.model_validate_json(polygons) if polygons else None,
+            DatasetInfo(
+                name=full_info.name,
+                target_column=full_info.target_column,
+                masked_ranges=full_info.masked_ranges or [],
+            ),
+        )
+        try:
+            dataset = DataSet(
+                geojson=polygons,
+                storage_uri=stored.storage_uri,
+                sha256=stored.sha256,
+                spec_version=stored.spec_version,
+                **full_info.model_dump(),
+            )
+            self.session.add(dataset)
+            self.session.commit()
+        except BaseException:
+            self.session.rollback()
+            dataset_store.remove_dataset_folder(stored.storage_uri)
+            raise
+        assert dataset.id is not None
+        return dataset.id
+
+    def _observations_file(self, dataset_id: int) -> Path | None:
+        """The observations file of a dataset stored as files, or ``None`` for one stored as rows or unknown."""
+        storage_uri = self.session.exec(select(DataSet.storage_uri).where(DataSet.id == dataset_id)).first()
+        return dataset_store.observations_file(storage_uri) if storage_uri else None
 
     def _bulk_insert_observations(self, dataset_id: int, orig_dataset: _DataSet) -> None:
         """Insert one row per (location, period, field) cell with batched bulk inserts.
@@ -204,6 +247,10 @@ class DataSetManager(DbManager[DataSet]):
         Reads through the session's connection, so pending ORM changes are not
         autoflushed first, as in :meth:`feature_values`.
         """
+        if path := self._observations_file(dataset_id):
+            return dataset_file_reader.observations(
+                path, periods=periods, period_range=period_range, org_units=org_units, feature_names=feature_names
+            )
         expr = _filtered_observation_query(
             dataset_id,
             periods=periods,
@@ -225,6 +272,8 @@ class DataSetManager(DbManager[DataSet]):
 
         Features without a missing value are left out.
         """
+        if path := self._observations_file(dataset_id):
+            return dataset_file_reader.missing_value_counts(path)
         expr = (
             select(Observation.feature_name, func.count())
             .where(
@@ -249,6 +298,10 @@ class DataSetManager(DbManager[DataSet]):
         ``start_period`` and ``end_period`` are inclusive period ids in the stored form (``2023W01``,
         ``202301``). Ids of one period type sort as strings, so the range is a string compare.
         """
+        if path := self._observations_file(dataset_id):
+            return dataset_file_reader.feature_values(
+                path, feature_name, org_units=org_units, start_period=start_period, end_period=end_period
+            )
         expr = (
             select(Observation.period, Observation.org_unit, Observation.value)
             .where(Observation.dataset_id == dataset_id)
@@ -288,6 +341,10 @@ class DataSetManager(DbManager[DataSet]):
         Periods come in the order they were stored. The optional inclusive period range is
         applied before summing, as in :meth:`feature_values`.
         """
+        if path := self._observations_file(dataset_id):
+            return dataset_file_reader.summed_feature_values(
+                path, feature_name, start_period=start_period, end_period=end_period
+            )
         value = func.nullif(Observation.value, float("nan"))
         expr = (
             select(Observation.period, func.coalesce(func.sum(value), 0.0))
@@ -300,6 +357,8 @@ class DataSetManager(DbManager[DataSet]):
 
     def any_period(self, dataset_id: int) -> str | None:
         """One stored period id of the dataset, or None if it has no observations."""
+        if path := self._observations_file(dataset_id):
+            return dataset_file_reader.any_period(path)
         expr = select(Observation.period).where(Observation.dataset_id == dataset_id).limit(1)
         return self.session.exec(expr).first()
 
@@ -330,6 +389,16 @@ class DataSetManager(DbManager[DataSet]):
                 requested = set(feature_names)
                 field_names = [name for name in field_names if name in requested]
             dataclass = create_tsdataclass(field_names)
+        if dataset.storage_uri:
+            wide = dataset_file_reader.read_wide(
+                dataset_store.observations_file(dataset.storage_uri),
+                period_range=period_range,
+                org_units=org_units,
+                feature_names=feature_names,
+            )
+            if wide.empty:
+                raise ValueError(f"No observations found for dataset {dataset_id} matching the given filters")
+            return self._with_polygons(_DataSet.from_pandas(wide, dataclass), dataset)
         expr = _filtered_observation_query(
             dataset_id,
             period_range=period_range,
@@ -346,12 +415,14 @@ class DataSetManager(DbManager[DataSet]):
             cast("list[tuple]", rows), columns=["location", "time_period", "feature_name", "value"]
         )
         wide = frame.pivot(index=["location", "time_period"], columns="feature_name", values="value")
-        new_dataset = _DataSet.from_pandas(wide.astype(float).reset_index(), dataclass)
+        return self._with_polygons(_DataSet.from_pandas(wide.astype(float).reset_index(), dataclass), dataset)
 
+    @staticmethod
+    def _with_polygons(new_dataset: _DataSet, dataset: DataSet) -> _DataSet:
+        """Attach the dataset's polygons, which stay in the ``geojson`` column for now."""
         if dataset.geojson:
-            logger.info(f"Loading polygons from geojson for dataset id {dataset_id}")
+            logger.info(f"Loading polygons from geojson for dataset id {dataset.id}")
             new_dataset.set_polygons(Polygons.from_geojson(json.loads(dataset.geojson), id_property="district").data)
-
         return cast("_DataSet", new_dataset)
 
     def find_by_name(self, dataset_name: str) -> DataSet | None:
@@ -359,7 +430,7 @@ class DataSetManager(DbManager[DataSet]):
         return dataset
 
     def delete_by_id(self, item_id: int) -> None:
-        """Delete a dataset and its observations, if it exists.
+        """Delete a dataset and its observations or files, if it exists.
 
         Raises:
             DataSetInUseError: a backtest or a prediction still points at the dataset.
@@ -381,7 +452,17 @@ class DataSetManager(DbManager[DataSet]):
                 f"Dataset {item_id} is still used by backtests {backtest_ids} "
                 f"and predictions {prediction_ids}; delete those first"
             )
+        storage_uri = self.session.exec(select(DataSet.storage_uri).where(DataSet.id == item_id)).first()
         # Bulk statements: session.delete would load every observation through the cascade (CLIM-2158).
         self.session.exec(delete(Observation).where(col(Observation.dataset_id) == item_id))
         self.session.exec(delete(DataSet).where(col(DataSet.id) == item_id))
         self.session.commit()
+        # After the row is gone, so a dataset never points at removed files. A folder that cannot be
+        # removed here is reported by orphan_dataset_folders at the next startup.
+        if storage_uri:
+            dataset_store.remove_dataset_folder(storage_uri)
+
+    def orphan_dataset_folders(self) -> list[Path]:
+        """Dataset folders that no dataset row points at; see ``dataset_store.orphan_folders``."""
+        storage_uris = self.session.exec(select(DataSet.storage_uri).where(col(DataSet.storage_uri).is_not(None))).all()
+        return dataset_store.orphan_folders(uri for uri in storage_uris if uri)

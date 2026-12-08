@@ -221,6 +221,15 @@ def health_population_data(data_path):
 
 
 @pytest.fixture
+def dataset_file_storage(tmp_path, monkeypatch):
+    """Store new datasets as files, in a data directory of their own. Returns the data directory."""
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("CHAP_DATA", str(data_dir))
+    monkeypatch.setenv("CHAP_DATASET_STORAGE", "files")
+    return data_dir
+
+
+@pytest.fixture
 def laos_csv(data_path):
     """Monthly data for three provinces, 2010-01 to 2012-12, with a sibling .geojson."""
     return data_path / "laos_subset.csv"

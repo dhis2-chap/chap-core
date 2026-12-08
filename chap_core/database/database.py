@@ -943,9 +943,31 @@ def create_db_and_tables():
             from .model_template_seed import seed_configured_models_from_config_dir
 
             seed_configured_models_from_config_dir(session.session)
+            _report_orphan_dataset_folders(DataSetManager(session.session))
             # seed_example_datasets(session)
     else:
         logger.warning("Engine not set. Tables not created")
+
+
+def _report_orphan_dataset_folders(manager: DataSetManager) -> None:
+    """Log dataset folders that no dataset points at. They are never removed automatically.
+
+    Removing them would delete every stored dataset if the API were started against the wrong
+    database, so an operator checks and removes them by hand.
+    """
+    try:
+        folders = manager.orphan_dataset_folders()
+    except OSError:
+        logger.exception("Could not list the dataset folders")
+        return
+    if folders:
+        logger.warning(
+            "%d dataset folder(s) in %s belong to no dataset in this database and were left in place. "
+            "Check that Chap is connected to the right database before removing them: %s",
+            len(folders),
+            folders[0].parent,
+            ", ".join(folder.name for folder in folders),
+        )
 
 
 def _run_v1_0_17_migrations(conn, engine):

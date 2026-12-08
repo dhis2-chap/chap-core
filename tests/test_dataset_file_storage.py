@@ -1,0 +1,188 @@
+"""Datasets stored as Parquet files instead of observation rows (CLIM-2153)."""
+
+import json
+import os
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import Session, select
+
+from chap_core.database import dataset_store
+from chap_core.database.dataset_manager import DataSetManager
+from chap_core.database.dataset_tables import DataSet, DataSetCreateInfo, Observation
+from chap_core.file_io.dataset_files import SPEC_VERSION
+from chap_core.rest_api.app import app
+from chap_core.rest_api.v1.routers.dependencies import get_session
+
+
+@pytest.fixture
+def database_storage(monkeypatch):
+    """Store new datasets as observation rows, whatever the environment says."""
+    monkeypatch.setenv("CHAP_DATASET_STORAGE", "database")
+
+
+def _save(engine, data, name):
+    with Session(engine) as session:
+        return DataSetManager(session).save_dataset(DataSetCreateInfo(name=name), data, None)
+
+
+def _storage_uri(manager, dataset_id) -> str:
+    dataset = manager.find_by_id(dataset_id)
+    assert dataset is not None and dataset.storage_uri is not None
+    return dataset.storage_uri
+
+
+def _reads(manager, dataset_id):
+    """Every read DataSetManager offers, with filters, for comparing the two storage modes."""
+    periods = sorted({obs.period for obs in manager.observations(dataset_id)})
+    org_unit = manager.observations(dataset_id)[0].org_unit
+    return {
+        "observations": manager.observations(dataset_id),
+        "observations filtered": manager.observations(
+            dataset_id, periods=periods[1:3], org_units=[org_unit], feature_names=["population"]
+        ),
+        "feature values": manager.feature_values(dataset_id, "disease_cases"),
+        "feature values in range": manager.feature_values(
+            dataset_id, "disease_cases", org_units=[org_unit], start_period=periods[2], end_period=periods[5]
+        ),
+        "summed": manager.summed_feature_values(dataset_id, "disease_cases"),
+        "summed in range": manager.summed_feature_values(
+            dataset_id, "disease_cases", start_period=periods[2], end_period=periods[5]
+        ),
+        "any period": manager.any_period(dataset_id),
+        "missing": manager.missing_value_counts(dataset_id),
+        "dataset": manager.to_dataset(dataset_id).to_pandas().to_dict("list"),
+        "dataset filtered": manager.to_dataset(
+            dataset_id, period_range=(periods[2], periods[5]), org_units=[org_unit], feature_names=["disease_cases"]
+        )
+        .to_pandas()
+        .to_dict("list"),
+    }
+
+
+def _comparable(value):
+    """NaN never equals NaN, so compare through JSON, where both become null."""
+
+    def encode(obj):
+        return obj.model_dump() if hasattr(obj, "model_dump") else str(obj)
+
+    return json.loads(json.dumps(value, default=encode, allow_nan=True).replace("NaN", "null"))
+
+
+def test_files_read_the_same_as_rows(engine, health_population_data, database_storage, monkeypatch, tmp_path):
+    rows_id = _save(engine, health_population_data, "rows")
+    monkeypatch.setenv("CHAP_DATA", str(tmp_path))
+    monkeypatch.setenv("CHAP_DATASET_STORAGE", "files")
+    files_id = _save(engine, health_population_data, "files")
+    with Session(engine) as session:
+        manager = DataSetManager(session)
+        from_rows, from_files = _reads(manager, rows_id), _reads(manager, files_id)
+    for name in from_rows:
+        assert _comparable(from_files[name]) == _comparable(from_rows[name]), name
+
+
+def test_a_dataset_stored_as_files_has_a_folder_and_no_rows(engine, health_population_data, dataset_file_storage):
+    dataset_id = _save(engine, health_population_data, "files")
+    with Session(engine) as session:
+        dataset = session.get(DataSet, dataset_id)
+        assert dataset is not None and dataset.storage_uri is not None
+        assert session.exec(select(Observation).where(Observation.dataset_id == dataset_id)).first() is None
+    assert dataset.storage_uri.startswith("file:datasets/")
+    assert dataset.spec_version == SPEC_VERSION
+    folder = dataset_file_storage / dataset.storage_uri.removeprefix("file:")
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "locations.parquet",
+        "manifest.json",
+        "observations.parquet",
+    ]
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert manifest["name"] == "files"
+    assert manifest["files"]["observations.parquet"]["sha256"] == dataset.sha256
+    rows = sum(len(data.time_period) for data in health_population_data.values())
+    assert manifest["files"]["observations.parquet"]["rows"] == rows
+
+
+def test_a_failed_commit_leaves_no_folder(engine, health_population_data, dataset_file_storage, monkeypatch):
+    def fail():
+        raise RuntimeError("database down")
+
+    with Session(engine) as session:
+        monkeypatch.setattr(session, "commit", fail)
+        with pytest.raises(RuntimeError):
+            DataSetManager(session).save_dataset(DataSetCreateInfo(name="files"), health_population_data, None)
+    assert list((dataset_file_storage / "datasets").iterdir()) == []
+
+
+def test_deleting_a_dataset_removes_its_folder(engine, health_population_data, dataset_file_storage):
+    dataset_id = _save(engine, health_population_data, "files")
+    with Session(engine) as session:
+        manager = DataSetManager(session)
+        folder = dataset_store.folder_of(_storage_uri(manager, dataset_id))
+        manager.delete_by_id(dataset_id)
+    assert not folder.exists()
+
+
+def test_orphan_folders_are_reported_once_old_and_never_removed(engine, health_population_data, dataset_file_storage):
+    kept_id = _save(engine, health_population_data, "kept")
+    datasets = dataset_file_storage / "datasets"
+    old_orphan, new_orphan = datasets / "old", datasets / ".tmp-new"
+    old_orphan.mkdir()
+    new_orphan.mkdir()
+    an_hour_ago = time.time() - dataset_store.ORPHAN_AGE_SECONDS - 1
+    os.utime(old_orphan, (an_hour_ago, an_hour_ago))
+    with Session(engine) as session:
+        manager = DataSetManager(session)
+        kept = dataset_store.folder_of(_storage_uri(manager, kept_id))
+        os.utime(kept, (an_hour_ago, an_hour_ago))
+        assert manager.orphan_dataset_folders() == [old_orphan]
+    assert old_orphan.exists()
+    assert kept.exists()
+    assert new_orphan.exists()
+
+
+@pytest.mark.parametrize("storage_uri", ["s3://bucket/key", "file:datasets/../secrets", "file:/etc", "file:other/key"])
+def test_a_storage_uri_outside_the_datasets_folder_is_refused(dataset_file_storage, storage_uri):
+    with pytest.raises(ValueError):
+        dataset_store.folder_of(storage_uri)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/crud/datasets/{id}",
+        "/v1/crud/datasets/{id}/df",
+        "/v1/crud/datasets/{id}/csv",
+        "/v1/analytics/actual-cases/{id}?isDatasetId=true",
+        "/v1/analytics/actual-cases/{id}?isDatasetId=true&orgUnits=adm0",
+    ],
+)
+def test_dataset_endpoints_answer_the_same_for_files(
+    file_engine, health_population_data, database_storage, monkeypatch, tmp_path, path
+):
+    rows_id = _save(file_engine, health_population_data, "same")
+    monkeypatch.setenv("CHAP_DATA", str(tmp_path))
+    monkeypatch.setenv("CHAP_DATASET_STORAGE", "files")
+    files_id = _save(file_engine, health_population_data, "same")
+
+    def get_test_session():
+        with Session(file_engine) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = get_test_session
+    try:
+        client = TestClient(app)
+        from_rows = client.get(path.format(id=rows_id))
+        from_files = client.get(path.format(id=files_id))
+    finally:
+        app.dependency_overrides.clear()
+    assert from_rows.status_code == from_files.status_code == 200
+    if path.endswith("/csv"):
+        assert from_files.text == from_rows.text
+        return
+    body_rows, body_files = from_rows.json(), from_files.json()
+    if isinstance(body_rows, dict):
+        for key in ("id", "created"):
+            body_rows.pop(key, None)
+            body_files.pop(key, None)
+    assert body_files == body_rows

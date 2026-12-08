@@ -257,10 +257,17 @@ def _json_value(value: Any) -> Any:
 
 
 def write_dataset_files(
-    dataset: DataSet, directory: Path, metadata: DatasetFileMetadata | None = None
+    dataset: DataSet,
+    directory: Path,
+    metadata: DatasetFileMetadata | None = None,
+    polygons: FeatureCollectionModel | None = None,
 ) -> tuple[Path, Path]:
-    """Write ``observations.parquet`` and ``locations.parquet`` for ``dataset`` into ``directory``."""
+    """Write ``observations.parquet`` and ``locations.parquet`` for ``dataset`` into ``directory``.
+
+    The locations come from ``polygons`` when given, and from the dataset's own polygons otherwise.
+    """
     metadata = metadata or DatasetFileMetadata()
+    polygons = polygons if polygons is not None else dataset.polygons
     directory.mkdir(parents=True, exist_ok=True)
     features = list(dataset.field_names())
     frames = [
@@ -281,7 +288,7 @@ def write_dataset_files(
 
     locations_path = directory / "locations.parquet"
     rows = []
-    for feature in dataset.polygons.features if dataset.polygons is not None else []:
+    for feature in polygons.features if polygons is not None else []:
         properties = feature.properties or {}
         rows.append(
             {
