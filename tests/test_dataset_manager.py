@@ -55,13 +55,31 @@ def test_feature_values_on_postgres_matches_stored_observations(postgres_engine,
     with Session(postgres_engine) as session:
         manager = DataSetManager(session)
         dataset_id = manager.save_dataset(DataSetCreateInfo(name="pg"), health_population_data, None)
-        stored = sorted(
-            manager.observations(dataset_id, feature_names=["disease_cases"], org_units=org_units),
-            key=lambda obs: obs.id,
-        )
+        stored = manager.observations(dataset_id, feature_names=["disease_cases"], org_units=org_units)
         rows = manager.feature_values(dataset_id, "disease_cases", org_units=org_units)
     assert rows
     assert repr(rows) == repr([(obs.period, obs.org_unit, obs.value) for obs in stored])
+
+
+def test_observations_come_in_stored_order_as_plain_observations(manager, dataset_id):
+    observations = manager.observations(dataset_id, feature_names=["disease_cases"])
+    assert not any(isinstance(obs, Observation) for obs in observations)
+    rows = manager.feature_values(dataset_id, "disease_cases")
+    assert [(obs.period, obs.org_unit, obs.value) for obs in observations] == rows
+
+
+def test_missing_value_counts_counts_none_and_nan_per_feature(manager, dataset_id, health_population_data):
+    expected = {
+        field: count
+        for field in ("disease_cases", "population")
+        if (
+            count := sum(
+                math.isnan(float(value)) for data in health_population_data.values() for value in getattr(data, field)
+            )
+        )
+    }
+    assert expected
+    assert manager.missing_value_counts(dataset_id) == expected
 
 
 def _sorted_periods(observations):
