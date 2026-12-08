@@ -18,8 +18,8 @@ cors_origins:
 # debug: false
 
 # Where new datasets are stored: database (the default) or file, as Parquet files in
-# <data>/datasets/. The Docker Compose files mount a datasets volume there. Back it up
-# together with the database once file storage is on.
+# <data>/datasets/. Back it up together with the database once file storage is on. The Docker
+# Compose files mount a datasets volume there and read CHAP_DATASET_STORAGE from .env instead.
 # dataset_storage: database
 
 # The single API token (the older way). Set it in the environment, not here:

@@ -28,7 +28,10 @@ docker compose run --rm --no-deps -T --entrypoint tar worker -C /data -cf - data
 ```
 
 !!! note "Datasets stored as files"
-    From this version, `compose.yml` mounts a new `datasets` volume at `/data/datasets` in the API and the worker. Datasets are still stored in the database by default. Set `dataset_storage: file` in `chap-server.yml` (or `CHAP_DATASET_STORAGE=file`) to write new datasets there as Parquet files instead; datasets imported before that stay in the database and are read from there. File storage needs the Chap images from this version or later, which run the API and the worker as the same user.
+    From this version, `compose.yml` mounts a new `datasets` volume at `/data/datasets` in the API and the worker. Datasets are still stored in the database by default. To write new datasets there as Parquet files instead, add `CHAP_DATASET_STORAGE=file` to the `.env` file next to `compose.yml` and restart the API and the worker with `docker compose up -d`. Datasets imported before that stay in the database and are read from there. File storage needs the Chap images from this version or later.
+
+!!! note "The API now runs as user 1002"
+    The API image now runs as uid and gid 1002, the same user as the worker, so both can write the volumes they share. The standard Compose files need no change. If you mount a writable host folder or volume into the API yourself, give it to the new user before you start the new version, for example `sudo chown -R 1002:1002 <folder>`.
 
 ## 2. Update the Repository
 
