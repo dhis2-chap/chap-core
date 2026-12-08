@@ -135,12 +135,18 @@ def orphan_folders(storage_uris: Iterable[str], min_age_seconds: float = ORPHAN_
     its row, or by a delete that could not remove the files. It can also mean the database is not
     the one these files belong to (a wrong database URL, a restored backup), so these folders are
     never removed automatically. Folders younger than ``min_age_seconds`` are left out, so an
-    import that is about to commit its row is not reported.
+    import that is about to commit its row is not reported. A row whose ``storage_uri`` is not a
+    folder in the datasets folder is logged and skipped, so a bad row does not stop the report.
     """
     root = datasets_dir()
     if not root.is_dir():
         return []
-    claimed = {folder_of(uri).name for uri in storage_uris}
+    claimed = set()
+    for uri in storage_uris:
+        try:
+            claimed.add(folder_of(uri).name)
+        except ValueError:
+            logger.warning("A dataset row has storage URI %r, which is not a folder in %s", uri, root)
     cutoff = time.time() - min_age_seconds
     unclaimed = [
         folder

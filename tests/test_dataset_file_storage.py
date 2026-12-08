@@ -141,6 +141,21 @@ def test_orphan_folders_are_reported_once_old_and_never_removed(engine, health_p
     assert new_orphan.exists()
 
 
+def test_a_row_with_a_bad_storage_uri_does_not_stop_the_orphan_report(
+    engine, health_population_data, dataset_file_storage
+):
+    bad_id = _save(engine, health_population_data, "bad")
+    with Session(engine) as session:
+        dataset = session.get(DataSet, bad_id)
+        assert dataset is not None
+        folder = dataset_store.folder_of(_storage_uri(DataSetManager(session), bad_id))
+        dataset.storage_uri = "s3://bucket/key"
+        session.commit()
+        an_hour_ago = time.time() - dataset_store.ORPHAN_AGE_SECONDS - 1
+        os.utime(folder, (an_hour_ago, an_hour_ago))
+        assert DataSetManager(session).orphan_dataset_folders() == [folder]
+
+
 @pytest.mark.parametrize("storage_uri", ["s3://bucket/key", "file:datasets/../secrets", "file:/etc", "file:other/key"])
 def test_a_storage_uri_outside_the_datasets_folder_is_refused(dataset_file_storage, storage_uri):
     with pytest.raises(ValueError):
