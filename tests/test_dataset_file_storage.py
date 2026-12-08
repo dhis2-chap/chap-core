@@ -83,6 +83,19 @@ def test_files_read_the_same_as_rows(engine, health_population_data, database_st
         assert _comparable(from_files[name]) == _comparable(from_rows[name]), name
 
 
+@pytest.mark.parametrize("storage", ["database", "file"])
+@pytest.mark.parametrize("feature_names", [[], ["not_a_feature"]])
+def test_no_known_feature_asked_for_is_an_error_in_both_storages(
+    engine, health_population_data, monkeypatch, tmp_path, storage, feature_names
+):
+    monkeypatch.setenv("CHAP_DATA", str(tmp_path))
+    monkeypatch.setenv("CHAP_DATASET_STORAGE", storage)
+    dataset_id = _save(engine, health_population_data, storage)
+    with Session(engine) as session:
+        with pytest.raises(ValueError, match="No observations"):
+            DataSetManager(session).to_dataset(dataset_id, feature_names=feature_names)
+
+
 def test_a_dataset_stored_as_files_has_a_folder_and_no_rows(engine, health_population_data, dataset_file_storage):
     dataset_id = _save(engine, health_population_data, "files")
     with Session(engine) as session:

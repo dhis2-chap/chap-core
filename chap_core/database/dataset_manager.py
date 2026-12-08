@@ -403,7 +403,9 @@ class DataSetManager(DbManager[DataSet]):
                 org_units=org_units,
                 feature_names=feature_names,
             )
-            if wide.empty:
+            # The key columns come back without any feature asked for, where the SQL read finds no rows.
+            no_features = feature_names is not None and not set(feature_names) & set(wide.columns)
+            if wide.empty or no_features:
                 raise ValueError(f"No observations found for dataset {dataset_id} matching the given filters")
             return self._with_polygons(_DataSet.from_pandas(wide, dataclass), dataset)
         expr = _filtered_observation_query(
