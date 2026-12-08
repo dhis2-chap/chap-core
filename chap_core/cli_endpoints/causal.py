@@ -28,6 +28,8 @@ from chap_core.cli_endpoints._common import (
 if TYPE_CHECKING:
     import pandas as pd
 
+    from chap_core.file_io.dataset_files import DatasetFileMetadata
+
 logger = logging.getLogger(__name__)
 
 
@@ -59,6 +61,24 @@ def _validate_datasets(original_df: pd.DataFrame, cf_df: pd.DataFrame, counterfa
     identical_cols = [col for col in counterfactual_columns if _same_values(original_aligned[col], cf_aligned[col])]
     if identical_cols:
         raise ValueError(f"No differences found in counterfactual columns: {identical_cols}")
+
+
+def _check_same_dataset_settings(
+    original: DatasetFileMetadata | None, counterfactual: DatasetFileMetadata | None
+) -> None:
+    """Both files must load the same way: a Parquet file's target column and masked ranges change its columns."""
+
+    def settings(metadata: DatasetFileMetadata | None) -> tuple[str, list]:
+        if metadata is None:
+            return "disease_cases", []
+        return metadata.dataset.target_column, metadata.dataset.masked_ranges
+
+    if settings(original) != settings(counterfactual):
+        raise ValueError(
+            "The dataset and the counterfactual must have the same target column and masked ranges. "
+            f"The dataset has {settings(original)}, the counterfactual {settings(counterfactual)}; "
+            "a CSV has disease_cases and no masked ranges."
+        )
 
 
 def _same_values(original: pd.Series, counterfactual: pd.Series) -> bool:
@@ -231,8 +251,9 @@ def causal_cmd(
     cf_csv_path, _ = resolve_csv_path(counterfactual_csv)
     geojson_path = url_geojson_path or discover_geojson(original_csv_path)
 
-    original_df, _ = read_dataset_table(original_csv_path)
-    cf_df, _ = read_dataset_table(cf_csv_path)
+    original_df, original_metadata = read_dataset_table(original_csv_path)
+    cf_df, cf_metadata = read_dataset_table(cf_csv_path)
+    _check_same_dataset_settings(original_metadata, cf_metadata)
     _validate_datasets(original_df, cf_df, counterfactual_columns)
 
     available_periods = original_df["time_period"].apply(TimePeriod.parse)

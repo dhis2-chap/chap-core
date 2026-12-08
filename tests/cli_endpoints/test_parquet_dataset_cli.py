@@ -233,3 +233,24 @@ def test_causal_compares_a_parquet_dataset_with_a_csv_counterfactual(laos_datase
             split_period="2012-01",
             output_file=tmp_path / "out.nc",
         )
+
+
+def test_causal_refuses_a_counterfactual_with_other_dataset_settings(laos_dataset_files, tmp_path):
+    import pyarrow.parquet as pq
+
+    from chap_core.cli_endpoints.causal import causal_cmd
+
+    observations = laos_dataset_files(
+        DatasetFileMetadata(dataset=DatasetInfo(target_column="cases")), rename={"disease_cases": "cases"}
+    )
+    counterfactual = tmp_path / "counterfactual.csv"
+    pq.read_table(observations).to_pandas().to_csv(counterfactual, index=False)
+    with pytest.raises(ValueError, match="same target column and masked ranges"):
+        causal_cmd(
+            model_name="nonexistent",
+            dataset_csv=str(observations),
+            counterfactual_csv=str(counterfactual),
+            counterfactual_columns=["rainfall"],
+            split_period="2012-01",
+            output_file=tmp_path / "out.nc",
+        )
