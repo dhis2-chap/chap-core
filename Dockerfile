@@ -1,4 +1,4 @@
-FROM ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim@sha256:803d2b80b6913e562837d69f037f39bfea80f51ef3f0dd0d8fdffbd95688fd6d
+FROM ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim@sha256:71415039adbf7e27f8a6afcbe1905f20d564858e3e24eadaf83e2f9873e5f884
 
 # Compile Python bytecode for faster startup (.venv only)
 ENV UV_COMPILE_BYTECODE=1
@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 WORKDIR /app
 
-COPY --chown=root:root ./pyproject.toml ./uv.lock ./.python-version ./gunicorn.conf.py ./alembic.ini README.md ./
+COPY --chown=root:root ./pyproject.toml ./uv.lock ./.python-version ./gunicorn.conf.py ./alembic.ini README.md LICENSE ./
 COPY --chown=root:root ./chap_core ./chap_core
 COPY --chown=root:root ./config ./config
 COPY --chown=root:root ./alembic ./alembic

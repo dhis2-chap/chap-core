@@ -81,8 +81,8 @@ def _patched_eval_chain(fake_estimator, patch_filter=True, dataset=None):
     if patch_filter:
         stack.enter_context(
             patch(
-                "chap_core.rest_api.db_worker_functions.validate_and_filter_dataset_for_evaluation",
-                side_effect=lambda dataset, **_kwargs: dataset,
+                "chap_core.assessment.evaluation_setup.EvaluationSetup.resolve",
+                side_effect=lambda dataset, *_args: (dataset, None),
             )
         )
     stack.enter_context(patch("chap_core.log_config.initialize_logging"))
@@ -344,7 +344,7 @@ def test_eval_cmd_drops_regions_with_no_disease_cases(tmp_path):
 def test_validate_and_filter_drops_region_with_all_nan_training_data():
     """The shared pre-backtest filter drops regions whose entire training window is NaN and keeps
     regions with usable target data. Tested directly on the filter to avoid coupling to log capture."""
-    from chap_core.rest_api.db_worker_functions import validate_and_filter_dataset_for_evaluation
+    from chap_core.assessment.evaluation_setup import validate_and_filter_dataset_for_evaluation
 
     dataset = _valid_and_nan_region_dataset()
     filtered = validate_and_filter_dataset_for_evaluation(

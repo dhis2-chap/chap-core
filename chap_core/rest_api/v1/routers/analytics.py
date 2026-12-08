@@ -51,6 +51,7 @@ from chap_core.database.tables import (
 )
 from chap_core.datatypes import create_tsdataclass
 from chap_core.exceptions import InvalidDateError
+from chap_core.hpo.search_space import search_space_errors, search_space_from_config
 from chap_core.i18n import gettext
 from chap_core.rest_api.authorization import ensure, require
 from chap_core.services import threshold_service
@@ -647,6 +648,15 @@ def create_hpo_backtest(
     if not template.hpo_search_space:
         raise HTTPException(
             status_code=422, detail=f"Model template {request.model_template_id} has no HPO search space"
+        )
+    try:
+        errors = search_space_errors(search_space_from_config(template.hpo_search_space), template.user_options)
+    except ValueError as e:
+        errors = [str(e)]
+    if errors:
+        raise HTTPException(
+            status_code=422,
+            detail=f"HPO search space of model template {request.model_template_id} is invalid: " + "; ".join(errors),
         )
     if request.additional_continuous_covariates and not template.allow_free_additional_continuous_covariates:
         raise HTTPException(

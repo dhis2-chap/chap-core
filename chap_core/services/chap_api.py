@@ -51,9 +51,13 @@ class ChapApi:
     def model_templates(self) -> list[dict[str, Any]]:
         return cast("list[dict[str, Any]]", self._call("GET", "/v1/crud/model-templates"))
 
-    def create_model_template_from_service(self, service_id: str, role: str | None = None) -> dict[str, Any]:
+    def create_model_template_from_service(
+        self, service_id: str, role: str | None = None, benchmarking: bool = False
+    ) -> dict[str, Any]:
         response = self._call(
-            "POST", "/v1/crud/model-templates/from-service", json={"service_id": service_id, "role": role}
+            "POST",
+            "/v1/crud/model-templates/from-service",
+            json={"service_id": service_id, "role": role, "benchmarking": benchmarking},
         )
         return cast("dict[str, Any]", response)
 

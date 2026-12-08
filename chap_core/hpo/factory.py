@@ -8,7 +8,7 @@ import yaml
 from chap_core.api_types import SearcherType
 from chap_core.hpo.hyperparameter_optimizer import HyperparameterOptimizer
 from chap_core.hpo.objective import Objective
-from chap_core.hpo.search_space import DEFAULT_HPO_TRIALS, search_space_from_config
+from chap_core.hpo.search_space import DEFAULT_HPO_TRIALS, search_space_errors, search_space_from_config
 from chap_core.hpo.searcher import GridSearcher, RandomSearcher, TPESearcher
 
 if TYPE_CHECKING:
@@ -48,6 +48,9 @@ def create_hpo_estimator(
         )
 
     search_space = search_space_from_config(search_space_raw)
+    errors = search_space_errors(search_space, template.model_template_config.user_options)
+    if errors:
+        raise ValueError("HPO search space does not match the model's user options: " + "; ".join(errors))
 
     objective = Objective(model_template=template, backtest_params=backtest_params, metric=options.metric)
 

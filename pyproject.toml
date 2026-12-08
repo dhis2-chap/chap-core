@@ -1,12 +1,13 @@
 [project]
 name = "chap_core"
-version = "2.9.0.dev0"
+version = "2.9.0"
 description = "Climate Health Analysis Platform (CHAP)"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
 
 authors = [{ name = "Chap Team", email = "chap@dhis2.org" }]
-license = { text = "AGPLv3 license" }
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 keywords = ["chap_core"]
 
 dependencies = [

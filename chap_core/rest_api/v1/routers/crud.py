@@ -1275,8 +1275,8 @@ def add_model_template_from_service(
     This is how ``chap-admin install`` registers a model once its service is up, and how
     a custom image without a marketplace entry becomes a model in CHAP. A version is
     write-once, so repeating the call returns the stored row (and shows it again if it
-    was retired). The ``role`` from the model's marketplace entry is set on the stored
-    template on every call. The service must be registered in the v2 service registry and
+    was retired). The ``role`` and ``benchmarking`` flag from the model's marketplace entry
+    are set on the stored template on every call. The service must be registered in the v2 service registry and
     reachable. 404 if it is not registered, 409 if it reports no git revision or another
     revision than the one stored under its version, or uses the name of a built-in
     baseline, 502 if it cannot be read.
@@ -1293,6 +1293,7 @@ def add_model_template_from_service(
         raise HTTPException(status_code=502, detail=f"Could not read the service at {service.url}: {error}") from error
     template = SessionWrapper(session=session).get_model_template(template_id)
     template.role = request.role
+    template.benchmarking = request.benchmarking
     session.add(template)
     session.commit()
     return ModelTemplateRead.model_validate(template)
