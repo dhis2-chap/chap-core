@@ -20,7 +20,9 @@ from chap_core.assessment.metrics.base import (
     MetricSpec,
     OptimizationDirection,
     ProbabilisticMetric,
+    log1p_samples,
 )
+from chap_core.i18n import N_
 
 
 class WinklerScoreMetric(ProbabilisticMetric):
@@ -70,7 +72,7 @@ class WinklerScore10_90Metric(WinklerScoreMetric):
         metric_id="winkler_score_10_90",
         metric_name="Winkler Score 10-90",
         aggregation_op=AggregationOp.MEAN,
-        description="Winkler score for 10th-90th percentile prediction interval",
+        description=N_("Winkler score for 10th-90th percentile prediction interval"),
         optimization_direction=OptimizationDirection.MINIMIZE,
         proper_scoring_rule=True,
         comparison_op="skill_ratio",
@@ -87,7 +89,7 @@ class WinklerScore25_75Metric(WinklerScoreMetric):
         metric_id="winkler_score_25_75",
         metric_name="Winkler Score 25-75",
         aggregation_op=AggregationOp.MEAN,
-        description="Winkler score for 25th-75th percentile prediction interval",
+        description=N_("Winkler score for 25th-75th percentile prediction interval"),
         optimization_direction=OptimizationDirection.MINIMIZE,
         proper_scoring_rule=True,
         comparison_op="skill_ratio",
@@ -101,7 +103,7 @@ class WinklerScoreLog1pMetric(ProbabilisticMetric):
     Base class for Winkler score on log1p-transformed values.
 
     Applies log1p to both forecast samples and observations before computing
-    the Winkler score. Not registered directly.
+    the Winkler score. Negative forecast samples count as 0. Not registered directly.
     """
 
     low_percentile: int
@@ -109,7 +111,7 @@ class WinklerScoreLog1pMetric(ProbabilisticMetric):
 
     def compute_sample_metric(self, samples: np.ndarray, observed: float) -> float:
         """Compute Winkler score on log1p-transformed values."""
-        log_samples = np.log1p(samples)
+        log_samples = log1p_samples(samples)
         log_observed = np.log1p(observed)
         low, high = np.percentile(log_samples, [self.low_percentile, self.high_percentile])
         alpha = 1.0 - (self.high_percentile - self.low_percentile) / 100.0
@@ -123,7 +125,7 @@ class WinklerScoreLog1pMetric(ProbabilisticMetric):
             return float(interval_width)
 
     def compute_sample_metric_rows(self, samples: np.ndarray, observed: np.ndarray) -> np.ndarray:
-        return _winkler_rows(np.log1p(samples), np.log1p(observed), self.low_percentile, self.high_percentile)
+        return _winkler_rows(log1p_samples(samples), np.log1p(observed), self.low_percentile, self.high_percentile)
 
 
 @metric()
@@ -134,7 +136,7 @@ class WinklerScore10_90Log1pMetric(WinklerScoreLog1pMetric):
         metric_id="winkler_score_10_90_log1p",
         metric_name="Winkler 10-90 (log1p)",
         aggregation_op=AggregationOp.MEAN,
-        description="Winkler score on log(1+x)-transformed values for 10-90 interval",
+        description=N_("Winkler score on log(1+x)-transformed values for 10-90 interval"),
         optimization_direction=OptimizationDirection.MINIMIZE,
         proper_scoring_rule=True,
         comparison_op="skill_ratio",
@@ -151,7 +153,7 @@ class WinklerScore25_75Log1pMetric(WinklerScoreLog1pMetric):
         metric_id="winkler_score_25_75_log1p",
         metric_name="Winkler 25-75 (log1p)",
         aggregation_op=AggregationOp.MEAN,
-        description="Winkler score on log(1+x)-transformed values for 25-75 interval",
+        description=N_("Winkler score on log(1+x)-transformed values for 25-75 interval"),
         optimization_direction=OptimizationDirection.MINIMIZE,
         proper_scoring_rule=True,
         comparison_op="skill_ratio",

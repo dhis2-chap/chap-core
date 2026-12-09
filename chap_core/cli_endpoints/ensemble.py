@@ -78,7 +78,7 @@ def _load_dataset(
             column_mapping = json.load(f)
 
     # dataset_csv may be a local path or a URL; resolve_csv_path downloads the CSV
-    # and any companion .geojson, matching how `chap evaluate` loads its dataset.
+    # and any companion .geojson, matching how `chap eval` loads its dataset.
     csv_path, url_geojson_path = resolve_csv_path(dataset_csv)
     geojson = polygons_json or url_geojson_path or discover_geojson(csv_path)
     return load_dataset_from_csv(csv_path, geojson, column_mapping, load_data_configuration(data_configuration))
@@ -144,7 +144,7 @@ def _prepare_base_template(
     dataset: DataSet[Any],
     n_periods: int,
 ) -> TemplateWithConfig:
-    """Apply the per-model checks ``chap evaluate`` applies, then bind template to config.
+    """Apply the per-model checks ``chap eval`` applies, then bind template to config.
 
     Without these a base model capped at fewer periods than the backtest horizon is
     silently asked for too many, and its short prediction frame either drops rows from
@@ -196,9 +196,7 @@ def _evaluate_ensemble_core(
     data_source_mapping: Path | None,
     historical_context_years: int,
     data_configuration: Path | None = None,
-    model_template_id: str,
-    configured_model_id: str,
-    backtest_name: str,
+    model_name: str,
 ) -> dict[str, tuple[dict[str, float | str], pd.DataFrame]]:
     initialize_logging(run_config.debug, run_config.log_file)
     # Validated before the dataset is loaded: loading may download a remote CSV plus a
@@ -219,21 +217,9 @@ def _evaluate_ensemble_core(
         data_configuration=data_configuration,
     )
 
-    # Imported lazily, as in evaluate.py, to keep the REST stack off the CLI startup path.
-    from chap_core.assessment.target_mask import check_mask_outside_evaluation_window
-    from chap_core.rest_api.db_worker_functions import validate_and_filter_dataset_for_evaluation
+    from chap_core.assessment.evaluation_setup import EvaluationSetup
 
-    check_mask_outside_evaluation_window(
-        dataset, backtest_params.n_periods, backtest_params.n_splits, backtest_params.stride
-    )
-
-    dataset = validate_and_filter_dataset_for_evaluation(
-        dataset,
-        target_name="disease_cases",
-        n_periods=backtest_params.n_periods,
-        n_splits=backtest_params.n_splits,
-        stride=backtest_params.stride,
-    )
+    dataset, _ = EvaluationSetup.resolve(dataset, backtest_params)
 
     logger.info(
         "Backtest config: n_splits=%d, n_periods=%d, stride=%d",
@@ -252,11 +238,8 @@ def _evaluate_ensemble_core(
     # scipy, chapkit and the DB layer, which would otherwise land on the startup
     # path of every chap CLI command.
     from chap_core.assessment.evaluation import Evaluation
-    from chap_core.database.model_templates_and_config_tables import (
-        ConfiguredModelDB,
-        ModelConfiguration,
-        ModelTemplateDB,
-    )
+    from chap_core.assessment.evaluation_metadata import EvaluatedModel
+    from chap_core.database.model_templates_and_config_tables import ModelConfiguration
     from chap_core.ensemble.ensemble_model import EnsembleModel
     from chap_core.models.model_template import ModelTemplate
     from chap_core.models.utils import CHAP_RUNS_DIR
@@ -298,22 +281,13 @@ def _evaluate_ensemble_core(
             n_samples=n_samples,
         )
 
-        model_db = ModelTemplateDB(id=model_template_id, name=model_template_id, version="0.1")
-        configured_db = ConfiguredModelDB(
-            id=configured_model_id,
-            model_template_id=model_db.id,
-            model_template=model_db,
-            configuration={},  # Multiple base models, so no single merged config.
-        )
-
+        # Multiple base models, so no single merged configuration.
         evaluation = Evaluation.create(
-            configured_model=configured_db,
             estimator=ensemble,
             dataset=dataset,
             backtest_params=backtest_params,
-            backtest_name=backtest_name,
             historical_context_years=historical_context_years,
-        )
+        ).with_model(EvaluatedModel(name=model_name, version="0.1"))
 
     eval_nc = output_file or report_filename.with_suffix(".nc")
     evaluation.to_file(str(eval_nc))
@@ -421,9 +395,7 @@ def evaluate_ensemble(
         data_source_mapping=data_source_mapping,
         data_configuration=data_configuration,
         historical_context_years=historical_context_years,
-        model_template_id="ensemble_model",
-        configured_model_id="cli_eval_ensemble",
-        backtest_name="ensemble_evaluation",
+        model_name="ensemble_model",
     )
 
 

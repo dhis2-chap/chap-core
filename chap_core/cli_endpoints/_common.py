@@ -13,11 +13,10 @@ if TYPE_CHECKING:
 
     import pandas as pd
 
-    from chap_core.api_types import BacktestParams, EstimatorOptions, RunConfig
+    from chap_core.api_types import RunConfig
     from chap_core.database.dataset_tables import DataConfiguration
     from chap_core.database.model_templates_and_config_tables import ModelConfiguration
     from chap_core.external.model_configuration import ModelTemplateConfigV2
-    from chap_core.hpo.hyperparameter_optimizer import HyperparameterOptimizer
     from chap_core.models.external_model import ExternalModel
     from chap_core.models.model_template import ModelTemplate
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
@@ -366,18 +365,37 @@ def check_model_configuration(
     source: object,
     strict: bool = True,
 ) -> None:
-    """Report options in the model configuration from ``source`` that the model does not have.
+    """Report options in the model configuration from ``source`` that the model does not have,
+    and values that do not match the option's declared schema.
 
     A misspelled option is otherwise ignored and the model runs with its default. With ``strict``,
     raises ValueError; otherwise logs a warning.
     """
     if configuration is None:
         return
-    known = set(template_config.user_options or {})
-    unknown = sorted(set(configuration.user_option_values or {}) - known)
+    import jsonschema
+
+    user_options = template_config.user_options or {}
+    values = configuration.user_option_values or {}
+    unknown = sorted(set(values) - set(user_options))
     if unknown:
-        options = ", ".join(sorted(known)) or "none"
+        options = ", ".join(sorted(user_options)) or "none"
         _report(f"{source} sets options the model does not have: {', '.join(unknown)}. Its options: {options}", strict)
+    errors = []
+    for name in sorted(set(values) & set(user_options)):
+        schema = user_options[name]
+        # A $ref points into $defs we do not have (chapkit schemas); the service validates those itself.
+        if "$ref" in str(schema):
+            continue
+        try:
+            jsonschema.validate(instance=values[name], schema=schema)
+        except jsonschema.ValidationError as e:
+            errors.append(f"{name}: {e.message}")
+        except jsonschema.SchemaError as e:
+            # The model declares the option with an invalid schema (e.g. `type: float`); that is not the user's error.
+            logger.debug(f"Not checking option {name}: its declared schema is invalid: {e.message}")
+    if errors:
+        _report(f"{source} sets invalid option values:\n  - " + "\n  - ".join(errors), strict)
 
 
 def check_dataset_for_model(
@@ -391,15 +409,13 @@ def check_dataset_for_model(
     Covariates the ``configuration`` adds must be in the dataset too.
     With ``strict``, raises ValueError; otherwise logs a warning.
     """
-    from chap_core.feature_generators import GEN_PREFIX
-    from chap_core.services.dataset_validation import check_model_requirements
+    from chap_core.services.dataset_validation import check_model_requirements, missing_covariates
 
     errors = [issue.message for issue in check_model_requirements(dataset, template_config) if issue.level == "error"]
-    dataset_fields = set(dataset.field_names())
+    additional = configuration.additional_continuous_covariates if configuration is not None else []
     errors.extend(
-        f"Configured covariate '{covariate}' not found in dataset. Available fields: {sorted(dataset_fields)}"
-        for covariate in (configuration.additional_continuous_covariates if configuration is not None else [])
-        if not covariate.startswith(GEN_PREFIX) and covariate not in dataset_fields
+        f"Configured covariate '{covariate}' not found in dataset. Available fields: {sorted(dataset.field_names())}"
+        for covariate in missing_covariates(dataset, additional)
     )
     if errors:
         _report(
@@ -469,65 +485,3 @@ def warn_unused_covariates(
     issues = check_unused_covariates(dataset, template_config, additional, model_covariates)
     for issue in issues:
         logger.warning(issue.message)
-
-
-def get_hpo_estimator(
-    *,
-    template: ModelTemplate,
-    configuration: ModelConfiguration | None,
-    backtest_params: BacktestParams,
-    options: EstimatorOptions,
-) -> HyperparameterOptimizer:
-    """
-    Build an HPO-backend estimator from either:
-    - an explicit YAML search space, or
-    - the template's built-in hpo_search_space
-    """
-    import yaml
-
-    from chap_core.api_types import SearcherType
-    from chap_core.hpo.hyperparameter_optimizer import HyperparameterOptimizer
-    from chap_core.hpo.objective import Objective
-    from chap_core.hpo.search_space import DEFAULT_HPO_TRIALS, search_space_from_config
-    from chap_core.hpo.searcher import GridSearcher, RandomSearcher, Searcher, TPESearcher
-
-    if options.search_space is not None:
-        logger.info(f"Loading hpo search space from {options.search_space}")
-        with open(options.search_space, encoding="utf-8") as f:
-            search_space_raw = yaml.safe_load(f)
-    else:
-        search_space_raw = template.model_template_config.hpo_search_space
-
-    if not search_space_raw or not isinstance(search_space_raw, dict):
-        raise ValueError(
-            "HPO search space YAML must define a non-empty mapping of parameters, either "
-            "through --estimator-options.search-space or the model's "
-            "MLProject hpo_search_space."
-        )
-
-    search_space = search_space_from_config(search_space_raw)
-
-    objective = Objective(model_template=template, backtest_params=backtest_params, metric=options.metric)
-
-    searcher_type = options.searcher or SearcherType.TPE
-    searcher: Searcher
-    if searcher_type == SearcherType.GRID:
-        searcher = GridSearcher()
-        default_max_trials = None
-    elif searcher_type == SearcherType.RANDOM:
-        searcher = RandomSearcher()
-        default_max_trials = DEFAULT_HPO_TRIALS
-    elif searcher_type == SearcherType.TPE:
-        searcher = TPESearcher(objective.direction.value)
-        default_max_trials = DEFAULT_HPO_TRIALS
-    else:
-        raise ValueError(f"Unknown searcher: {searcher_type!r}")
-
-    return HyperparameterOptimizer(
-        objective=objective,
-        searcher=searcher,
-        model_configuration=configuration,
-        search_space=search_space,
-        max_trials=options.max_trials if options.max_trials is not None else default_max_trials,
-        seed=options.seed,
-    )

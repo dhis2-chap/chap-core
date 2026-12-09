@@ -160,8 +160,9 @@ nav:
           - REST API and Database: contributor/rest_api_and_database.md
           - Auth Contract: contributor/auth_contract.md
           - MLproject Configuration: contributor/mlproject_configuration.md
-          - Vocabulary: contributor/vocabulary.md
+          - Code Vocabulary: contributor/vocabulary.md
           - Testing: contributor/testing.md
+          - Translations: contributor/translations.md
           - Pull Request Review: contributor/pr_review.md
           - Database Migrations: contributor/database_migrations.md
           - Documentation: contributor/writing_building_documentation.md
@@ -176,6 +177,7 @@ nav:
           - Docker Compose: webapi/docker-compose-doc.md
           - API Authentication: webapi/api-authentication.md
           - Service Registration: webapi/service-registration.md
+          - Dataset Files: webapi/dataset-files.md
       - API Reference: api/index.md
       - Changelog: changelog.md
   - Modeling Webinar Series:

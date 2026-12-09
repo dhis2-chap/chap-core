@@ -22,7 +22,13 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, select
 
 import chap_core.database.tables  # noqa: F401 - ensure all table models are registered with SQLModel
-from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelTemplateDB, ModelTemplateRole
+from chap_core.database.model_templates_and_config_tables import (
+    ConfiguredModelDB,
+    ModelConfiguration,
+    ModelTemplateDB,
+    ModelTemplateRole,
+    compute_configuration_digest,
+)
 from chap_core.rest_api.app import app
 from chap_core.rest_api.services.orchestrator import KEY_PREFIX, Orchestrator
 from chap_core.rest_api.services.schemas import MLServiceInfo, RegistrationRequest
@@ -135,6 +141,25 @@ def test_install_sets_the_role_from_the_marketplace_entry(client, register_servi
 
     # An entry that drops the flag makes it an ordinary model again.
     assert _install(client, register_service)["role"] is None
+
+
+def test_install_sets_the_benchmarking_flag_from_the_marketplace_entry(client, register_service):
+    register_service()
+    assert _test_model(client)["benchmarking"] is False
+
+    response = client.post(
+        "/v1/crud/model-templates/from-service", json={"serviceId": "test-model", "benchmarking": True}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["benchmarking"] is True
+    assert _test_model(client)["benchmarking"] is True
+    # The benchmarking server reads the flag from the configured models it can run.
+    client.post("/v1/crud/configured-models", json={"name": "default", "modelTemplateId": response.json()["id"]})
+    assert [m["benchmarking"] for m in client.get("/v1/crud/configured-models").json()] == [True]
+
+    # An entry that drops the flag opts the model out again.
+    assert _install(client, register_service)["benchmarking"] is False
+    assert [m["benchmarking"] for m in client.get("/v1/crud/configured-models").json()] == [False]
 
 
 def test_install_cannot_mark_a_model_as_baseline(client, register_service):
@@ -579,3 +604,71 @@ def test_registry_client_does_not_retry_a_refused_connection(monkeypatch):
         assert time.monotonic() - start < 1.0
     finally:
         get_registry_read_redis.cache_clear()
+
+
+@pytest.mark.parametrize("reserved", ["prediction_periods", "additional_continuous_covariates"])
+def test_configured_model_refuses_options_chap_sets_itself(client, register_service, reserved):
+    template_id = _install(client, register_service)["id"]
+    response = client.post(
+        "/v1/crud/configured-models",
+        json={"name": "custom", "modelTemplateId": template_id, "userOptionValues": {reserved: 6}},
+    )
+    assert response.status_code == 422, response.text
+    assert reserved in response.json()["detail"]
+
+
+def test_configured_model_refuses_a_reserved_option_stored_before_the_check(client, register_service, db_engine):
+    template_id = _install(client, register_service)["id"]
+    stored = ModelConfiguration(user_option_values={"prediction_periods": 6}, additional_continuous_covariates=[])
+    with Session(db_engine) as session:
+        session.add(
+            ConfiguredModelDB(
+                name="test-model:custom",
+                model_template_id=template_id,
+                uses_chapkit=True,
+                configuration_digest=compute_configuration_digest(stored),
+                **stored.model_dump(),
+            )
+        )
+        session.commit()
+
+    response = client.post(
+        "/v1/crud/configured-models",
+        json={"name": "custom", "modelTemplateId": template_id, "userOptionValues": {"prediction_periods": 6}},
+    )
+    assert response.status_code == 422, response.text
+
+
+def test_configured_model_accepts_ordinary_chapkit_options(client, register_service):
+    template_id = _install(client, register_service)["id"]
+    response = client.post(
+        "/v1/crud/configured-models",
+        json={"name": "custom", "modelTemplateId": template_id, "userOptionValues": {"n_lags": 2}},
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    ("option_values", "message"),
+    [
+        ({"not_an_option": 1}, "not_an_option: not an option of this model"),
+        ({"n_lags": "three"}, "n_lags: 'three' is not of type 'integer'"),
+    ],
+)
+def test_configured_model_refuses_invalid_chapkit_options(client, register_service, option_values, message):
+    template_id = _install(client, register_service)["id"]
+    response = client.post(
+        "/v1/crud/configured-models",
+        json={"name": "custom", "modelTemplateId": template_id, "userOptionValues": option_values},
+    )
+    assert response.status_code == 422, response.text
+    assert message in response.json()["detail"]
+
+
+def test_configured_model_leaves_chapkit_options_out_to_use_the_service_defaults(client, register_service):
+    template_id = _install(client, register_service)["id"]
+    response = client.post(
+        "/v1/crud/configured-models",
+        json={"name": "custom", "modelTemplateId": template_id, "userOptionValues": {}},
+    )
+    assert response.status_code == 200, response.text

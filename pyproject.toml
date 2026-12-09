@@ -1,15 +1,17 @@
 [project]
 name = "chap_core"
-version = "2.9.0.dev0"
+version = "2.9.0"
 description = "Climate Health Analysis Platform (CHAP)"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
 
 authors = [{ name = "Chap Team", email = "chap@dhis2.org" }]
-license = { text = "AGPLv3 license" }
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 keywords = ["chap_core"]
 
 dependencies = [
+    "babel>=2.18.0",
     "bionumpy>=1.0.14",
     "cyclopts>=4.16.1",
     "docker>=7.1.0",
@@ -65,6 +67,7 @@ dependencies = [
     "pyts>=0.13.0",
     "fastdtw>=0.3.4",
     "pydantic-settings>=2.14.2",
+    "pyarrow>=26.0.1",
 ]
 
 [dependency-groups]
@@ -242,6 +245,10 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "pooch.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "pyarrow.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

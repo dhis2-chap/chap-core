@@ -70,6 +70,8 @@ class MarketplaceModel(BaseModel):
     kind: Literal["model", "starter"]
     # Flags the model as a comparison model that other models are compared against on request.
     role: Literal["comparison"] | None = None
+    # The authors opt the model in to the marketplace benchmarks.
+    benchmarking: bool = False
     display_name: str | None = None
     assessed_status: Literal["gray", "red", "orange", "yellow", "green"] | None = None
     summary: str | None = None

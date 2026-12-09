@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, SQLModel, col, create_engine, select
 from sqlmodel.sql.expression import SelectOfScalar
 
-from chap_core.api_types import BacktestParams
+from chap_core.assessment.evaluation_setup import EvaluationSetup
 from chap_core.database.base_tables import utc_now
 from chap_core.log_config import is_debug_mode
 from chap_core.models.builtin import BUILTIN_SOURCE_PREFIX
@@ -23,7 +23,9 @@ from ..external.model_configuration import ModelTemplateConfigV2
 from ..models import ModelTemplate
 from ..models.configured_model import ConfiguredModel
 from ..models.external_chapkit_model import ExternalChapkitModelTemplate
-from .dataset_tables import DataSet, Observation
+from ..services.model_marketplace import RESERVED_CONFIG_KEYS
+from .dataset_manager import DataSetManager
+from .dataset_tables import DataSet
 from .model_spec_tables import ModelSpecRead
 from .model_templates_and_config_tables import (
     ConfiguredModelDB,
@@ -33,6 +35,7 @@ from .model_templates_and_config_tables import (
     chapkit_revision_conflict,
     compute_configuration_digest,
     drifted_template_content_fields,
+    user_option_errors,
 )
 from .tables import (
     Backtest,
@@ -103,6 +106,14 @@ def _create_engine() -> Engine | None:
     else:
         raise ValueError("Failed to connect to database")
     return engine
+
+
+def _check_template_identity(template_db: ModelTemplateDB, loaded_config: ModelTemplateConfigV2) -> None:
+    if loaded_config.name != template_db.name or loaded_config.version != template_db.version:
+        raise ValueError(
+            "Executable model template does not match the stored template identity: "
+            f"expected {template_db.name}: {template_db.version}, got {loaded_config.name}: {loaded_config.version}"
+        )
 
 
 class SessionWrapper:
@@ -181,7 +192,7 @@ class SessionWrapper:
         # return id
         return cast("int", model_template.id)
 
-    def _make_live_template_version(self, model_name: str, model_template_id: int) -> None:
+    def _make_live_template_version(self, model_name: str, model_template_id: int, *, commit: bool = True) -> None:
         # Only one version is live. The other versions keep their rows and their ids.
         # Stay on the previous live version until this one has a configured model,
         # except when no version is live yet — then this one is live immediately
@@ -194,7 +205,10 @@ class SessionWrapper:
             return
         for template in templates:
             template.is_live = template.id == model_template_id
-        self.session.commit()
+        if commit:
+            self.session.commit()
+        else:
+            self.session.flush()
 
     def add_or_update_model_template(self, model_template: ModelTemplateDB) -> int:
         model_name = model_template.name
@@ -278,6 +292,9 @@ class SessionWrapper:
         configuration: ModelConfiguration,
         configuration_name="default",
         uses_chapkit=False,
+        *,
+        commit: bool = True,
+        promote_template: bool = True,
     ) -> int:
         # get model template name
         model_template = self.session.exec(
@@ -295,11 +312,28 @@ class SessionWrapper:
             # combine model template with configuration name to make the name unique
             name = f"{template_name}:{configuration_name}"
 
+        # chap-core sets these per run, so a value stored here would be ignored without a word.
+        # Checked before the reuse below, so a configuration stored with one before is refused too.
+        if uses_chapkit:
+            reserved = [key for key in RESERVED_CONFIG_KEYS if key in (configuration.user_option_values or {})]
+            if reserved:
+                raise ValueError(
+                    f"Invalid user options: {', '.join(reserved)} cannot be set as a user option; "
+                    "chap-core sets the prediction length per run, and additional covariates go in "
+                    "additional_continuous_covariates"
+                )
+            # The service accepts unknown keys and checks types only once a run starts, so check them here.
+            errors = user_option_errors(model_template.user_options, configuration.user_option_values)
+            if errors:
+                raise ValueError("Invalid user options: " + "; ".join(errors))
+
         # check if this exact configuration already exists
         digest = compute_configuration_digest(configuration)
         identical_configured_model = self._identical_configured_model(model_template_id, name, digest)
         if identical_configured_model:
-            return self._reuse_configured_model(identical_configured_model, template_name)
+            return self._reuse_configured_model(
+                identical_configured_model, template_name, commit=commit, promote_template=promote_template
+            )
 
         # create and add db entry
         configured_model = ConfiguredModelDB(
@@ -319,20 +353,26 @@ class SessionWrapper:
         # configured_model.validate_user_options(model_template)
         logger.info(f"Adding configured model: {configured_model}")
         self.session.add(configured_model)
-        try:
-            self.session.commit()
-        except sqlalchemy.exc.IntegrityError:
-            # A concurrent request can insert the same configuration between the existence
-            # check and this commit. Losing that race re-reads the winner's row.
-            self.session.rollback()
-            identical_configured_model = self._identical_configured_model(model_template_id, name, digest)
-            if identical_configured_model is None:
-                raise
-            return self._reuse_configured_model(identical_configured_model, template_name)
+        if commit:
+            try:
+                self.session.commit()
+            except sqlalchemy.exc.IntegrityError:
+                # A concurrent request can insert the same configuration between the existence
+                # check and this commit. Losing that race re-reads the winner's row.
+                self.session.rollback()
+                identical_configured_model = self._identical_configured_model(model_template_id, name, digest)
+                if identical_configured_model is None:
+                    raise
+                return self._reuse_configured_model(
+                    identical_configured_model, template_name, commit=commit, promote_template=promote_template
+                )
+        else:
+            self.session.flush()
         configured_model_id = cast("int", configured_model.id)
 
-        self._make_live_configured_model(model_template_id, name, configured_model_id)
-        self._make_live_template_version(template_name, model_template_id)
+        self._make_live_configured_model(model_template_id, name, configured_model_id, commit=commit)
+        if promote_template:
+            self._make_live_template_version(template_name, model_template_id, commit=commit)
         return configured_model_id
 
     def _identical_configured_model(self, model_template_id: int, name: str, digest: str) -> ConfiguredModelDB | None:
@@ -344,7 +384,14 @@ class SessionWrapper:
             )
         ).first()
 
-    def _reuse_configured_model(self, configured_model: ConfiguredModelDB, template_name: str) -> int:
+    def _reuse_configured_model(
+        self,
+        configured_model: ConfiguredModelDB,
+        template_name: str,
+        *,
+        commit: bool = True,
+        promote_template: bool = True,
+    ) -> int:
         logger.info(
             f"Configured model {configured_model.name} with an identical configuration already exists. "
             "Returning existing id"
@@ -353,11 +400,16 @@ class SessionWrapper:
         # Re-adding an archived configuration shows it again.
         configured_model.archived = False
         # Still flip is_live so that re-adding a previous configuration makes it live again.
-        self._make_live_configured_model(configured_model.model_template_id, configured_model.name, configured_model_id)
-        self._make_live_template_version(template_name, configured_model.model_template_id)
+        self._make_live_configured_model(
+            configured_model.model_template_id, configured_model.name, configured_model_id, commit=commit
+        )
+        if promote_template:
+            self._make_live_template_version(template_name, configured_model.model_template_id, commit=commit)
         return configured_model_id
 
-    def _make_live_configured_model(self, model_template_id: int, name: str, configured_model_id: int) -> None:
+    def _make_live_configured_model(
+        self, model_template_id: int, name: str, configured_model_id: int, *, commit: bool = True
+    ) -> None:
         # Only one configuration per name is live. The others keep their rows and their ids.
         configured_models = self.session.exec(
             select(ConfiguredModelDB).where(
@@ -366,7 +418,10 @@ class SessionWrapper:
         ).all()
         for configured_model in configured_models:
             configured_model.is_live = configured_model.id == configured_model_id
-        self.session.commit()
+        if commit:
+            self.session.commit()
+        else:
+            self.session.flush()
 
     def _select_live_configured_models(self) -> SelectOfScalar[ConfiguredModelDB]:
         # Names are not unique, so a name can only find the live rows.
@@ -580,39 +635,15 @@ class SessionWrapper:
             raise ValueError(f"Configured model with id {configured_model_id} not found")
         if configured_model.name == "naive_model":
             return NaiveEstimator()  # type: ignore[return-value]
-        template_name = configured_model.model_template.name
         logger.info(f"Configured model: {configured_model}, template: {configured_model.model_template}")
-        ignore_env = (
-            template_name.startswith("chap_ewars") or template_name == "ewars_template"
-        )  # TODO: seems hacky, how to fix?
-
-        if configured_model.uses_chapkit:
-            source_url = self._resolve_chapkit_live_source_url(
-                service_id=template_name,
-                stored_source_url=configured_model.model_template.source_url,
-                template=configured_model.model_template,
-            )
-            logger.info(f"Assuming chapkit model at {source_url}")
-            assert source_url is not None
-            template = ExternalChapkitModelTemplate(source_url)
-            # The service can change its code while CHAP runs, so check the revision it
-            # reports now against the one this template was stored from.
-            conflict = chapkit_revision_conflict(configured_model.model_template, template.get_reported_source_digest())
-            if conflict is not None:
-                template.close()
-                raise conflict
-            logger.info(f"template: {template}")
-            logger.info(f"configured_model: {configured_model}")
-            return template.get_model(configured_model, prediction_length=prediction_length)  # type: ignore[arg-type, return-value]
-        else:
-            logger.info(f"Loading model from {configured_model.model_template.source_url}")
-            return cast(
-                "ConfiguredModel",
-                ModelTemplate.from_directory_or_github_url(
-                    configured_model.model_template.source_url,
-                    ignore_env=ignore_env,
-                ).get_model(configured_model, prediction_length=prediction_length),  # type: ignore[arg-type]
-            )
+        # The configured model's own flag decides: templates seeded from a config directory do not carry it.
+        template = self._load_model_template_code(
+            configured_model.model_template, uses_chapkit=configured_model.uses_chapkit, check_identity=False
+        )
+        return cast(
+            "ConfiguredModel",
+            template.get_model(configured_model, prediction_length=prediction_length),  # type: ignore[arg-type]
+        )
 
     def get_model_template(self, model_template_id: int) -> ModelTemplateDB:
         model_template = self.session.get(ModelTemplateDB, model_template_id)
@@ -629,54 +660,59 @@ class SessionWrapper:
         """
         logger.info(f"Getting model template with id {model_template_id}")
         template_db = self.get_model_template(model_template_id)
+        if template_db.name == "naive_model":
+            raise ValueError("The naive model has no executable template; use get_configured_model_with_code() instead")
+        return self._load_model_template_code(template_db, uses_chapkit=template_db.uses_chapkit, check_identity=True)
 
-        if template_db.uses_chapkit:
+    def _load_model_template_code(
+        self, template_db: ModelTemplateDB, *, uses_chapkit: bool, check_identity: bool
+    ) -> ModelTemplate | ExternalChapkitModelTemplate:
+        """Load the code of a stored template, refusing a chapkit service that reports another revision.
+
+        With ``check_identity``, the name and version the code reports must also be the stored ones
+        for chapkit and built-in templates.
+        """
+        if uses_chapkit:
             source_url = self._resolve_chapkit_live_source_url(
                 service_id=template_db.name,
                 stored_source_url=template_db.source_url,
                 template=template_db,
             )
             if not source_url:
-                raise ValueError(f"Model template {model_template_id} has no source URL")
+                raise ValueError(f"Model template {template_db.id} has no source URL")
             logger.info("Loading Chapkit template at %s", source_url)
             chapkit_template = ExternalChapkitModelTemplate(source_url)
             try:
-                loaded_config, reported_digest = chapkit_template.get_model_template_config_with_digest()
+                # The service can change its code while CHAP runs, so check the revision it
+                # reports now against the one this template was stored from.
+                if check_identity:
+                    loaded_config, reported_digest = chapkit_template.get_model_template_config_with_digest()
+                else:
+                    loaded_config, reported_digest = None, chapkit_template.get_reported_source_digest()
                 conflict = chapkit_revision_conflict(template_db, reported_digest)
                 if conflict is not None:
                     raise conflict
-                if loaded_config.name != template_db.name or loaded_config.version != template_db.version:
-                    raise ValueError(
-                        "Executable model template does not match the stored template identity: "
-                        f"expected {template_db.name}: {template_db.version}, got {loaded_config.name}: {loaded_config.version}"
-                    )
+                if loaded_config is not None:
+                    _check_template_identity(template_db, loaded_config)
             except Exception:
                 chapkit_template.close()
                 raise
             return chapkit_template
 
         source_url = template_db.source_url
-        if template_db.name == "naive_model":
-            raise ValueError("The naive model has no executable template; use get_configured_model_with_code() instead")
         if not source_url:
-            raise ValueError(f"Model template {model_template_id} has no source URL")
+            raise ValueError(f"Model template {template_db.id} has no source URL")
+        # TODO: seems hacky, how to fix?
         ignore_env = template_db.name.startswith("chap_ewars") or template_db.name == "ewars_template"
         logger.info(f"Loading model template from {source_url}")
         template = ModelTemplate.from_directory_or_github_url(source_url, ignore_env=ignore_env)
-
         # Built-in models have fixed names and versions.
         # Git models can override both, but use a pinned commit.
-        if source_url.startswith(BUILTIN_SOURCE_PREFIX):
-            loaded_config = template.model_template_config
-            if loaded_config.name != template_db.name or loaded_config.version != template_db.version:
-                raise ValueError(
-                    "Executable model template does not match the stored template identity: "
-                    f"expected {template_db.name}: {template_db.version}, "
-                    f"got {loaded_config.name}: {loaded_config.version}"
-                )
+        if check_identity and source_url.startswith(BUILTIN_SOURCE_PREFIX):
+            _check_template_identity(template_db, template.model_template_config)
         return template
 
-    def add_backtest(self, backtest: Backtest, forecast_rows: list[dict] | None = None) -> None:
+    def add_backtest(self, backtest: Backtest, forecast_rows: list[dict] | None = None, *, commit: bool = True) -> None:
         """Store a backtest, with its forecasts inserted from plain rows if given.
 
         The rows are inserted in batches in the same transaction as the backtest, instead of
@@ -689,19 +725,20 @@ class SessionWrapper:
             for start in range(0, len(forecast_rows), FORECAST_INSERT_BATCH_SIZE):
                 batch = forecast_rows[start : start + FORECAST_INSERT_BATCH_SIZE]
                 self.session.execute(insert(BacktestForecast), [row | {"backtest_id": backtest.id} for row in batch])
-        self.session.commit()
+        if commit:
+            self.session.commit()
+        else:
+            self.session.flush()
 
-    def get_or_create_backtest_specification(
-        self, dataset_id: int, params: BacktestParams, org_units: list[str], target_column: str = "disease_cases"
-    ) -> BacktestSpecification:
-        """Resolve the single specification row for these parameters, creating it if it is new.
+    def get_or_create_backtest_specification(self, dataset_id: int, setup: EvaluationSetup) -> BacktestSpecification:
+        """Resolve the single specification row for this setup on the dataset, creating it if it is new.
 
         Specifications are deduplicated so that backtests sharing one are comparable.
         Concurrent backtest jobs can reach this at the same time, so losing the race on
         the unique constraint is expected and re-reads the winner's row rather than
         failing the backtest.
         """
-        params_by_name = {**params.model_dump(), "target_column": target_column}
+        params_by_name = {**setup.params.model_dump(), "target_column": setup.target_column}
 
         def existing() -> BacktestSpecification | None:
             query = select(BacktestSpecification).where(BacktestSpecification.dataset_id == dataset_id)
@@ -713,7 +750,7 @@ class SessionWrapper:
         if found is not None:
             return found
 
-        specification = BacktestSpecification(dataset_id=dataset_id, org_units=org_units, **params_by_name)
+        specification = BacktestSpecification(dataset_id=dataset_id, org_units=setup.org_units, **params_by_name)
         self.session.add(specification)
         try:
             self.session.commit()
@@ -786,23 +823,16 @@ class SessionWrapper:
                 )
             )
         }
-        observations = self.session.exec(
-            select(Observation).where(
-                Observation.dataset_id == dataset_id,
-                Observation.feature_name == target_column,
-                col(Observation.value).is_not(None),
-            )
-        )
-        for obs in observations:
-            value = float(obs.value)  # type: ignore[arg-type]
-            if math.isnan(value):
+        for period, org_unit, stored in DataSetManager(self.session).feature_values(dataset_id, target_column):
+            if stored is None or math.isnan(stored):
                 continue
-            row = existing.get((obs.org_unit, obs.period))
+            value = float(stored)
+            row = existing.get((org_unit, period))
             if row is None:
                 row = PredictionSetupObservation(
                     prediction_setup_id=prediction_setup_id,
-                    org_unit=obs.org_unit,
-                    period=obs.period,
+                    org_unit=org_unit,
+                    period=period,
                     disease_cases=value,
                 )
             else:

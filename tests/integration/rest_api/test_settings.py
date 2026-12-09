@@ -28,7 +28,7 @@ def test_fresh_settings_are_code_defaults_and_not_stored(override_session, seede
 
 
 def test_saved_settings_store_only_changes_and_drive_leaderboard(
-    override_session, p_seeded_engine, seeded_session, backend_settings_payload
+    override_session, p_seeded_engine, seeded_session, backend_settings_payload, french_catalog
 ):
     payload = backend_settings_payload
     # Partial order is allowed; unlisted metrics are appended in their default order.
@@ -48,7 +48,8 @@ def test_saved_settings_store_only_changes_and_drive_leaderboard(
     assert set(record.overrides) == {"metric_sort_order", "selected_metrics", "default_baseline_model"}
 
     specification = seeded_session.exec(select(BacktestSpecification)).first()
-    response = client.get(f"/v1/crud/backtest-specifications/{specification.id}")
+    headers = {"Accept-Language": "fr"}
+    response = client.get(f"/v1/crud/backtest-specifications/{specification.id}", headers=headers)
     assert response.status_code == 200, response.text
     leaderboard = response.json()
     assert leaderboard["defaultBaselineModel"] == "global_median"
@@ -56,7 +57,7 @@ def test_saved_settings_store_only_changes_and_drive_leaderboard(
     assert [metric["id"] for metric in metrics] == saved["metricSortOrder"]
     assert [metric["id"] for metric in metrics if metric["isSelected"]] == saved["selectedMetrics"]
     assert [metric["sortOrder"] for metric in metrics] == list(range(len(metrics)))
-    assert client.get("/v1/visualization/metrics/1").json() == metrics
+    assert client.get("/v1/visualization/metrics/1", headers=headers).json() == metrics
 
 
 def test_stored_settings_with_removed_metric_and_baseline_still_load(
@@ -144,6 +145,15 @@ def test_saved_defaults_are_used_by_backtests(
     }
 
 
+def test_backtest_parameter_labels_are_translated(override_session, french_catalog):
+    response = client.get("/v1/analytics/backtest-parameters", headers={"Accept-Language": "fr"})
+    assert response.status_code == 200, response.text
+    labels = {item["name"]: item["label"] for item in response.json()}
+    assert labels["nPeriods"] == french_catalog["Forecast periods"]
+    # Not in the catalog, so it falls back to the English source.
+    assert labels["nSplits"] == "Number of splits"
+
+
 def test_explicit_parameters_override_saved_defaults(
     override_session, backend_settings_payload, analytics_worker, seeded_session
 ):
@@ -185,3 +195,12 @@ def test_inline_backtest_uses_saved_defaults(
     assert response.status_code == 200, response.text
     params = analytics_worker.queued[0][2]["backtest_params"]
     assert BacktestParams(**params).model_dump(by_alias=True) == expected
+
+
+def test_hpo_metric_is_the_first_metric_in_the_order_that_can_be_an_objective():
+    """Coverage is not a proper scoring rule, so HPO skips it for the next metric in the order."""
+    settings = default_settings()
+    assert settings.hpo_metric() == settings.metric_sort_order[0]
+
+    settings = settings.model_copy(update={"metric_sort_order": ["coverage_10_90", "mae", "crps"]})
+    assert settings.hpo_metric() == "mae"

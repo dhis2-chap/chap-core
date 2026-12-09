@@ -17,7 +17,7 @@ USER root
 WORKDIR /app
 
 # Copy chap-core source files
-COPY --chown=chap:chap ./pyproject.toml ./uv.lock ./.python-version ./README.md ./
+COPY --chown=chap:chap ./pyproject.toml ./uv.lock ./.python-version ./README.md ./LICENSE ./
 COPY --chown=chap:chap ./chap_core ./chap_core
 COPY --chown=chap:chap ./config ./config
 COPY --chown=chap:chap ./alembic.ini ./alembic.ini

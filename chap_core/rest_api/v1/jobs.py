@@ -6,11 +6,11 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_
-from sqlmodel import Session, col, select
+from sqlmodel import Session
 
 from chap_core.auth.permissions import Permission
-from chap_core.database.dataset_tables import DataSet, Observation
+from chap_core.database.dataset_manager import DataSetManager
+from chap_core.database.dataset_tables import DataSet
 from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB
 from chap_core.database.tables import Backtest, BacktestRead, Prediction, PredictionInfo
 from chap_core.log_config import initialize_logging
@@ -102,17 +102,10 @@ def get_job_diagnostics(job_id: str, session: Session = Depends(get_session)) ->
     dataset_info = None
     dataset = session.get(DataSet, job.dataset_id) if job.dataset_id is not None else None
     if dataset is not None:
-        # Aggregate in SQL so observation values never enter the response object.
-        missing = session.exec(
-            select(Observation.feature_name, func.count())
-            .where(
-                Observation.dataset_id == dataset.id,
-                or_(col(Observation.value).is_(None), col(Observation.value) == float("nan")),
-            )
-            .group_by(Observation.feature_name)
-        ).all()
+        # Counted in storage so observation values never enter the response object.
         counts = dict.fromkeys(dataset.covariates, 0)
-        counts.update({name: count for name, count in missing if name is not None})
+        assert dataset.id is not None
+        counts.update(DataSetManager(session).missing_value_counts(dataset.id))
         dataset_info = DatasetDiagnostics(
             n_locations=len(dataset.org_units or []),
             period_type=dataset.period_type,
@@ -151,8 +144,8 @@ def list_jobs(
 
     Optionally narrow the list by ``ids``, ``type`` (e.g. ``PREDICTION``, ``EVALUATION``),
     ``predictionSetupId`` (every job a given setup has launched), and/or ``status``
-    (case-insensitive). Filters compose. An empty list just means nothing matched — no
-    404.
+    (case-insensitive). Filters compose. An empty list just means nothing matched, not a
+    404 error.
     """
     jobs_to_return = worker.list_jobs()
 

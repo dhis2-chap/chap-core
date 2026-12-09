@@ -7,7 +7,7 @@ import pytest
 from cyclopts import App
 
 from chap_core.api_types import BacktestParams, EstimatorMode, EstimatorOptions, SearcherType
-from chap_core.cli_endpoints._common import get_hpo_estimator
+from chap_core.hpo.factory import create_hpo_estimator
 from chap_core.cli_endpoints.evaluate import register_commands
 from chap_core.hpo.hyperparameter_optimizer import HyperparameterOptimizer
 from chap_core.hpo.search_space import DEFAULT_HPO_TRIALS, Int, Float
@@ -26,6 +26,12 @@ def make_template(search_space: dict | None) -> MagicMock:
         version="1.0",
         required_covariates=[],
         hpo_search_space=search_space,
+        user_options={
+            "x": {"type": "integer"},
+            "learning_rate": {"type": "number"},
+            "max_epochs": {"type": "integer"},
+            "batch_size": {"type": "integer"},
+        },
         min_prediction_periods=None,
         max_prediction_periods=None,
     )
@@ -38,7 +44,7 @@ def test_get_hpo_estimator_defaults_to_tpe_and_default_budget() -> None:
     """Factory defaults match the user-facing HPO defaults when only a template search space is supplied."""
     template = make_template({"x": {"low": 1, "high": 3, "type": "int"}})
 
-    optimizer = get_hpo_estimator(
+    optimizer = create_hpo_estimator(
         template=template,
         configuration=None,
         backtest_params=BacktestParams(n_periods=1, n_splits=1, stride=1),
@@ -55,7 +61,7 @@ def test_get_hpo_estimator_grid_is_exhaustive_by_default() -> None:
     """Selecting grid search leaves max_trials unset so the whole finite grid can be evaluated."""
     template = make_template({"x": {"values": [1, 2, 3]}})
 
-    optimizer = get_hpo_estimator(
+    optimizer = create_hpo_estimator(
         template=template,
         configuration=None,
         backtest_params=BacktestParams(n_periods=1, n_splits=1, stride=1),
@@ -75,7 +81,7 @@ def test_get_hpo_estimator_explicit_yaml_overrides_template_space(tmp_path: Path
         encoding="utf-8",
     )
 
-    optimizer = get_hpo_estimator(
+    optimizer = create_hpo_estimator(
         template=template,
         configuration=None,
         backtest_params=BacktestParams(n_periods=1, n_splits=1, stride=1),
@@ -94,12 +100,25 @@ def test_get_hpo_estimator_explicit_yaml_overrides_template_space(tmp_path: Path
     assert optimizer._seed == 19
 
 
+def test_get_hpo_estimator_rejects_search_space_not_matching_user_options() -> None:
+    """A search space naming an option the model does not declare fails before any trial runs."""
+    template = make_template({"not_an_option": {"values": [1]}, "x": {"values": ["a"]}})
+
+    with pytest.raises(ValueError, match="not_an_option: not an option of this model; x: 'a' is not of type"):
+        create_hpo_estimator(
+            template=template,
+            configuration=None,
+            backtest_params=BacktestParams(n_periods=1, n_splits=1, stride=1),
+            options=EstimatorOptions(mode=EstimatorMode.HPO),
+        )
+
+
 def test_get_hpo_estimator_rejects_missing_search_space() -> None:
     """HPO cannot start when neither an explicit YAML file nor template metadata defines a search space."""
     template = make_template(None)
 
     with pytest.raises(ValueError, match="HPO search space YAML must define a non-empty mapping"):
-        get_hpo_estimator(
+        create_hpo_estimator(
             template=template,
             configuration=None,
             backtest_params=BacktestParams(n_periods=1, n_splits=1, stride=1),
@@ -114,11 +133,11 @@ def test_eval_cli_parses_hpo_options_and_passes_optimizer_to_evaluation(
     """The public `chap eval` option syntax constructs the requested HPO estimator before evaluation."""
     import chap_core.assessment.eval_tracking as tracking_module
     import chap_core.assessment.evaluation as evaluation_module
+    import chap_core.assessment.evaluation_metadata as evaluation_metadata_module
+    import chap_core.assessment.evaluation_setup as evaluation_setup_module
     import chap_core.cli_endpoints.evaluate as evaluate_module
-    import chap_core.database.model_templates_and_config_tables as db_module
     import chap_core.log_config as log_config_module
     import chap_core.models.model_template as model_template_module
-    import chap_core.rest_api.db_worker_functions as db_worker_module
 
     search_space_file = tmp_path / "search-space.yaml"
     search_space_file.write_text("x:\n  values: [1, 2]\n", encoding="utf-8")
@@ -136,20 +155,20 @@ def test_eval_cli_parses_hpo_options_and_passes_optimizer_to_evaluation(
     dataset = MagicMock(name="dataset")
     monkeypatch.setattr(evaluate_module, "load_dataset_from_csv", lambda *args, **kwargs: dataset)
     monkeypatch.setattr(
-        db_worker_module,
-        "validate_and_filter_dataset_for_evaluation",
-        lambda value, **kwargs: value,
+        evaluation_setup_module.EvaluationSetup,
+        "resolve",
+        lambda value, *args: (value, None),
     )
     monkeypatch.setattr(evaluate_module, "get_configuration", lambda _: None)
     monkeypatch.setattr(evaluate_module, "warn_unused_covariates", lambda *args, **kwargs: None)
     monkeypatch.setattr(log_config_module, "initialize_logging", lambda *args, **kwargs: None)
 
-    monkeypatch.setattr(db_module, "ModelTemplateDB", FakeDBRecord)
-    monkeypatch.setattr(db_module, "ConfiguredModelDB", FakeDBRecord)
-
     fake_evaluation = MagicMock(name="evaluation")
+    fake_evaluation.with_model.return_value = fake_evaluation
+    # The fake template's config is a namespace, not the pydantic model the metadata records.
+    monkeypatch.setattr(evaluation_metadata_module.EvaluatedModel, "from_template", MagicMock())
 
-    def write_fake_output(*, filepath: Path, **_: object) -> None:
+    def write_fake_output(filepath: Path) -> None:
         filepath.touch()
 
     fake_evaluation.to_file.side_effect = write_fake_output
@@ -228,7 +247,7 @@ def test_get_hpo_estimator_uses_template_hpo_search_space_when_no_yaml_is_given(
         }
     )
 
-    optimizer = get_hpo_estimator(
+    optimizer = create_hpo_estimator(
         template=template,
         configuration=None,
         backtest_params=BacktestParams(

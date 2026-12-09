@@ -51,6 +51,8 @@ from chap_core.database.tables import (
 )
 from chap_core.datatypes import create_tsdataclass
 from chap_core.exceptions import InvalidDateError
+from chap_core.hpo.search_space import search_space_errors, search_space_from_config
+from chap_core.i18n import gettext
 from chap_core.rest_api.authorization import ensure, require
 from chap_core.services import threshold_service
 from chap_core.services.dataset_validation import RESERVED_FIELDS
@@ -73,6 +75,7 @@ from ...data_models import (
     MakeBacktestsRequest,
     MakeBacktestsResponse,
     MakeBacktestWithDataRequest,
+    MakeHpoBacktestRequest,
     MakePredictionRequest,
     ObservationColumns,
     PredictionParams,
@@ -83,7 +86,6 @@ from .dependencies import (
     get_job_model,
     get_job_request,
     get_session,
-    get_settings,
     get_settings_manager,
     model_job_metadata,
     reject_mask_indicator_input,
@@ -111,7 +113,6 @@ def make_dataset(
     dry_run: bool = Query(
         False, description="If True, only run validation and do not import the dataset", alias="dryRun"
     ),
-    worker_settings=Depends(get_settings),
 ):
     """Persist observations (with polygons) as a named dataset you can reuse across backtests and predictions.
 
@@ -127,6 +128,15 @@ def make_dataset(
 
     ``maskedRanges`` deletes data: ``disease_cases`` inside the ranges is stored as empty
     and the submitted values are not kept. They cannot be recovered or unmasked later.
+    """
+    return import_dataset(request, original_request, dry_run)
+
+
+def import_dataset(request: DatasetMakeRequest, original_request: dict, dry_run: bool) -> ImportSummaryResponse:
+    """Validate the observations and polygons, then queue the import unless this is a dry run.
+
+    Shared by make-dataset and the file upload, so both validate, reject and store the same way.
+    ``original_request`` is what the job keeps as its request, so it must not hold more than the caller sent.
     """
     feature_names, provided_data, rejections = _read_and_validate_dataset(request, dry_run)
     check_masked_ranges_match(request.masked_ranges, provided_data, request.target_column)
@@ -144,7 +154,6 @@ def make_dataset(
         data_sources=request.data_sources,
         masked_ranges=request.masked_ranges,
         target_column=request.target_column,
-        worker_config=worker_settings,
         **{
             JOB_REQUEST_KW: original_request,
             JOB_TYPE_KW: JobType.DATASET,
@@ -615,6 +624,90 @@ def create_backtest(
 
 
 @router.post(
+    "/create-hpo-backtest",
+    dependencies=[require(Permission.RUN_BACKTESTS)],
+    response_model=JobResponse,
+    tags=["Backtests"],
+    summary="Optimize a model and evaluate it against an existing backtest specification",
+)
+def create_hpo_backtest(
+    request: MakeHpoBacktestRequest,
+    original_request: dict = Depends(get_job_request),
+    session: Session = Depends(get_session),
+):
+    template = session.get(ModelTemplateDB, request.model_template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail=f"Model template {request.model_template_id} not found")
+    specification = session.get(BacktestSpecification, request.backtest_specification_id)
+    if specification is None:
+        raise HTTPException(
+            status_code=404, detail=f"Backtest specification {request.backtest_specification_id} not found"
+        )
+    if template.archived:
+        raise HTTPException(status_code=409, detail=f"Model template {request.model_template_id} is archived")
+    if not template.hpo_search_space:
+        raise HTTPException(
+            status_code=422, detail=f"Model template {request.model_template_id} has no HPO search space"
+        )
+    try:
+        errors = search_space_errors(search_space_from_config(template.hpo_search_space), template.user_options)
+    except ValueError as e:
+        errors = [str(e)]
+    if errors:
+        raise HTTPException(
+            status_code=422,
+            detail=f"HPO search space of model template {request.model_template_id} is invalid: " + "; ".join(errors),
+        )
+    if request.additional_continuous_covariates and not template.allow_free_additional_continuous_covariates:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Model template {request.model_template_id} does not allow additional continuous covariates",
+        )
+    stored_dataset = session.get(DataSetTable, specification.dataset_id)
+    if stored_dataset is None:
+        raise HTTPException(status_code=404, detail=f"Dataset {specification.dataset_id} not found")
+    require_dataset_target(stored_dataset, specification.target_column)
+    if stored_dataset.masked_ranges:
+        try:
+            wf.check_backtest_on_masked_dataset(
+                session,
+                specification.dataset_id,
+                specification.n_periods,
+                specification.n_splits,
+                specification.stride,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from e
+    job = worker.queue_db(
+        wf.run_hpo_backtest,
+        request,
+        **{
+            JOB_REQUEST_KW: original_request,
+            JOB_TYPE_KW: JobType.EVALUATION_LEGACY,  # maybe change
+            JOB_NAME_KW: request.name,
+            JOB_METADATA_KW: {
+                "model_version": template.version,
+                "dataset_id": specification.dataset_id,
+                "parameters": {
+                    "model_template_id": template.id,
+                    "backtest_specification_id": specification.id,
+                    "target_column": specification.target_column,
+                    "n_periods": specification.n_periods,
+                    "n_splits": specification.n_splits,
+                    "stride": specification.stride,
+                    "n_retrain": specification.n_retrain,
+                    "future_weather_provider": specification.future_weather_provider,
+                    "n_trials": request.n_trials,
+                    "additional_continuous_covariates": request.additional_continuous_covariates,
+                },
+            },
+        },
+    )
+
+    return JobResponse(id=job.id)
+
+
+@router.post(
     "/create-backtests",
     dependencies=[require(Permission.RUN_BACKTESTS)],
     response_model=MakeBacktestsResponse,
@@ -689,7 +782,6 @@ def make_prediction(
     request: MakePredictionRequest,
     http_request: Request,
     original_request: dict = Depends(get_job_request),
-    worker_settings=Depends(get_settings),
     session: Session = Depends(get_session),
     settings_manager: SettingsManager = Depends(get_settings_manager),
 ):
@@ -734,7 +826,6 @@ def make_prediction(
         dataset_create_info=dataset_info,
         prediction_params=prediction_params,
         configured_model_id=model.id,
-        worker_config=worker_settings,
         **{
             JOB_REQUEST_KW: original_request,
             JOB_TYPE_KW: JobType.PREDICTION,
@@ -1037,7 +1128,6 @@ def create_backtest_with_data(
     dry_run: bool = Query(
         False, description="If True, only run validation and do not create a backtest", alias="dryRun"
     ),
-    worker_settings=Depends(get_settings),
     session: Session = Depends(get_session),
     settings_manager: SettingsManager = Depends(get_settings_manager),
 ):
@@ -1092,7 +1182,6 @@ def create_backtest_with_data(
         backtest_name=request.name,
         model_id=model.id,
         backtest_params=bt_params,
-        worker_config=worker_settings,
         queue_baselines=True,
         **{
             JOB_REQUEST_KW: original_request,
@@ -1202,7 +1291,7 @@ def list_backtest_parameters(
     return [
         BacktestParameterInfo(
             name=field.alias or name,
-            label=properties[name]["title"],
+            label=gettext(field.title or ""),
             description=field.description,
             default=defaults.get(name, field.default),
             type=properties[name]["type"],
@@ -1381,7 +1470,7 @@ def list_outbreak_metrics():
     """
     specs = [*get_binary_outbreak_metrics().values(), *get_categorical_outbreak_metrics().values()]
     return [
-        OutbreakMetricInfo(id=spec.id, display_name=spec.name, description=spec.description, kind=spec.kind)
+        OutbreakMetricInfo(id=spec.id, display_name=spec.name, description=gettext(spec.description), kind=spec.kind)
         for spec in specs
     ]
 

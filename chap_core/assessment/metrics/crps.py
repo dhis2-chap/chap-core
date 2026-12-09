@@ -10,7 +10,9 @@ from chap_core.assessment.metrics.base import (
     MetricSpec,
     OptimizationDirection,
     ProbabilisticMetric,
+    log1p_samples,
 )
+from chap_core.i18n import N_
 
 
 def _crps_sample(samples: np.ndarray, observed: float) -> float:
@@ -85,7 +87,7 @@ class CRPSMetric(ProbabilisticMetric):
         metric_id="crps",
         metric_name="CRPS",
         aggregation_op=AggregationOp.MEAN,
-        description="Continuous Ranked Probability Score - measures calibration and sharpness",
+        description=N_("Continuous Ranked Probability Score - measures calibration and sharpness"),
         optimization_direction=OptimizationDirection.MINIMIZE,
         proper_scoring_rule=True,
         comparison_op="skill_ratio",
@@ -106,14 +108,14 @@ class CRPSLog1pMetric(ProbabilisticMetric):
 
     Applies log1p to both forecast samples and observations before computing
     CRPS. This reduces the influence of large values and makes the metric
-    more sensitive to relative errors.
+    more sensitive to relative errors. Negative forecast samples count as 0.
     """
 
     spec = MetricSpec(
         metric_id="crps_log1p",
         metric_name="CRPS (log1p)",
         aggregation_op=AggregationOp.MEAN,
-        description="CRPS computed on log(1+x)-transformed forecasts and observations",
+        description=N_("CRPS computed on log(1+x)-transformed forecasts and observations"),
         optimization_direction=OptimizationDirection.MINIMIZE,
         proper_scoring_rule=True,
         comparison_op="skill_ratio",
@@ -121,7 +123,7 @@ class CRPSLog1pMetric(ProbabilisticMetric):
 
     def compute_sample_metric(self, samples: np.ndarray, observed: float) -> float:
         """Compute CRPS on log1p-transformed values."""
-        return _crps_sample(np.log1p(samples), float(np.log1p(observed)))
+        return _crps_sample(log1p_samples(samples), float(np.log1p(observed)))
 
     def compute_sample_metric_rows(self, samples: np.ndarray, observed: np.ndarray) -> np.ndarray:
-        return crps_rows(np.log1p(observed), np.log1p(samples))
+        return crps_rows(np.log1p(observed), log1p_samples(samples))

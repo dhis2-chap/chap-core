@@ -192,6 +192,12 @@ def data_path():
 
 
 @pytest.fixture
+def observations_frame() -> pd.DataFrame:
+    """A minimal observations file as a frame: one location, two months, one value missing."""
+    return pd.DataFrame({"location": ["a", "a"], "time_period": ["202401", "202402"], "disease_cases": [3.0, None]})
+
+
+@pytest.fixture
 def output_path():
     path = Path(__file__).parent.parent / "target" / "test_outputs"
     path.mkdir(parents=True, exist_ok=True)
@@ -561,3 +567,39 @@ def alert_prediction():
         seed_builtin_models(SessionWrapper(session=session))
         yield session, prediction
     engine.dispose()
+
+
+@pytest.fixture
+def french_catalog(tmp_path, monkeypatch):
+    from babel.messages.catalog import Catalog
+    from babel.messages.pofile import write_po
+
+    from chap_core import i18n
+
+    messages = {
+        "Sensitivity": "Sensibilité",
+        "Share of outbreaks that were alerted: TP / (TP + FN).": "Part des épidémies ayant déclenché une alerte : TP / (TP + FN).",
+        "Global median": "Médiane globale",
+        "Baseline that uses all observed values for the same location as forecast samples for every period, without smoothing or model fitting.": "Modèle de référence utilisant les observations du même lieu, sans ajustement.",
+        "Evaluation Plot": "Graphique d'évaluation",
+        "Seasonality Comparison Plot": "Comparaison de la saisonnalité",
+        "Horizon Plot": "Graphique par horizon",
+        "Shows truth vs predictions over time with uncertainty bands and historical context.": "Compare les observations et les prévisions avec leurs intervalles d'incertitude.",
+        "Backtest Forecasts with Observations": "Prévisions rétrospectives et observations",
+        "CRPS Normalized": "CRPS normalisé",
+        "Forecast periods": "Périodes de prévision",
+        "overall": "ensemble",
+        "Mean Absolute Error - measures average absolute prediction error": "Erreur absolue moyenne - mesure l'erreur absolue moyenne des prévisions",
+        "Relative improvement over the reference: 0.2 means 20% better, -0.5 means 50% worse.": "Amélioration relative par rapport à la référence : 0,2 signifie 20 % de mieux, -0,5 signifie 50 % de moins.",
+    }
+    catalog = Catalog(locale="fr")
+    for source, translated in messages.items():
+        catalog.add(source, translated)
+    catalog.add("RMSE", "Unreviewed translation", flags=["fuzzy"])
+    catalog.add("hz {hz}", "hz {horizon}")
+    with (tmp_path / "fr.po").open("wb") as output:
+        write_po(output, catalog)
+    monkeypatch.setattr(i18n, "LOCALES_DIR", tmp_path)
+    i18n.load_translations.cache_clear()
+    yield messages
+    i18n.load_translations.cache_clear()

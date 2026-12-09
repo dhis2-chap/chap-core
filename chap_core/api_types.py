@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from chap_core.assessment.weather_providers import DEFAULT_WEATHER_PROVIDER_ID, resolve_weather_provider
 from chap_core.database.base_tables import DBModel
+from chap_core.i18n import N_
 
 
 class FeatureModel(_Feature):
@@ -111,27 +112,27 @@ class BacktestParamsBase(DBModel):
     """Backtest parameter fields. API requests resolve omitted values from stored settings."""
 
     n_periods: int = Field(
-        default=3, ge=1, title="Forecast periods", description="Number of periods to forecast at each split."
+        default=3, ge=1, title=N_("Forecast periods"), description="Number of periods to forecast at each split."
     )
     n_splits: int = Field(
-        default=7, ge=1, title="Number of splits", description="Total number of rolling train/test splits."
+        default=7, ge=1, title=N_("Number of splits"), description="Total number of rolling train/test splits."
     )
     stride: int = Field(
         default=1,
         ge=1,
-        title="Step between splits",
+        title=N_("Step between splits"),
         description="Number of periods to advance between successive splits.",
     )
     n_retrain: int = Field(
         default=1,
         ge=1,
-        title="Number of training runs",
+        title=N_("Number of training runs"),
         description="Number of times the model is trained, evenly spaced across the splits. "
         "1 means train once. Cannot exceed the number of splits.",
     )
     future_weather_provider: str = Field(
         default=DEFAULT_WEATHER_PROVIDER_ID,
-        title="Future-weather provider",
+        title=N_("Future-weather provider"),
         description="Source of weather data for each forecast window. Use the same provider for backtesting "
         "and prediction so scores reflect production conditions.",
     )
@@ -244,7 +245,7 @@ class EstimatorOptions(BaseModel):
     )
     metric: str | None = Field(
         default=None,
-        description="Metric used for HPO or ensemble. Default will be used if none provided. Ignored in normal mode.",
+        description="Metric used for HPO or ensemble. HPO defaults to the first metric of the settings' metric sort order that can be an HPO objective. Ignored in normal mode.",
     )
     searcher: SearcherType | None = Field(
         default=None,

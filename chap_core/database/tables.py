@@ -5,13 +5,13 @@ todo: comment this file, make it clear which classes are central and being used
 from enum import StrEnum
 from typing import Any, Optional
 
-import numpy as np
-from pydantic import computed_field
+from pydantic import computed_field, field_serializer
 from sqlalchemy import JSON, CheckConstraint, Column, Index, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
 from sqlmodel import Field, Relationship, col, or_, select
 
 from chap_core.api_types import BacktestParams
+from chap_core.assessment.evaluation_setup import EvaluationSetup
 from chap_core.database.alert_tables import AlertPolicy, AlertPolicyRead
 from chap_core.database.base_tables import CREATED_BY_DESCRIPTION, DBModel, PeriodID, UtcDatetime, utc_now
 from chap_core.database.dataset_tables import DataSet, DataSetInfo, DataSource, PydanticListType
@@ -21,6 +21,7 @@ from chap_core.database.model_templates_and_config_tables import (
     ModelTemplateDB,
     ModelTemplateRole,
 )
+from chap_core.i18n import gettext
 
 
 class BackendSettings(DBModel, table=True):
@@ -70,6 +71,15 @@ class BacktestSpecification(BacktestParams, table=True):
             "dataset_id", "target_column", *BacktestParams.model_fields, name="uq_backtestspecification_params"
         ),
     )
+
+    @property
+    def setup(self) -> EvaluationSetup:
+        """The evaluation setup of this row, without its dataset and database identity."""
+        return EvaluationSetup(
+            params=BacktestParams.model_validate({name: getattr(self, name) for name in BacktestParams.model_fields}),
+            target_column=self.target_column,
+            org_units=self.org_units,
+        )
 
 
 class BacktestBase(DBModel):
@@ -274,6 +284,15 @@ class ConfiguredModelRead(ModelConfiguration, DBModel):
         "the same configuration."
     )
     model_template: ModelTemplateDB = Field(description="Parent template the configuration extends.")
+
+    @field_serializer("model_template", mode="wrap", when_used="json")
+    def translate_model_template(self, value, handler):
+        # ModelTemplateDB is a table model, so it cannot carry its own serializer without
+        # translating stored dumps too.
+        data = handler(value)
+        if "description" in data:
+            data["description"] = gettext(data["description"])
+        return data
 
 
 class QuantileTarget(DBModel):
@@ -483,9 +502,6 @@ class ForecastBase(DBModel):
         sa_type=JSON,
         description="Posterior sample values for this (period, org_unit). Quantiles are derived from these at read time.",
     )
-
-    def get_quantiles(self, quantiles: list[float]) -> np.ndarray:
-        return np.quantile(self.values, quantiles).astype(float)
 
 
 class ForecastRead(ForecastBase):

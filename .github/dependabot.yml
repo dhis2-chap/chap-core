@@ -4,6 +4,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
     ignore:
       # v19 was published with a broken bundle (missing @actions/core) and the
       # release was pulled, but the floating tag still resolves. Stay on v18.
@@ -13,6 +16,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # Major versions stay as separate pull requests.
+      python-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
     ignore:
       # 0.0.44 types table-model constructors and 0.0.45 switches datetimes to UTC,
       # which needs code changes and a Postgres migration (CLIM-1245).
@@ -24,10 +32,16 @@ updates:
       - "/tests/runners/docker_example_image"
     schedule:
       interval: "weekly"
+    groups:
+      docker:
+        patterns: ["*"]
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      docker-compose:
+        patterns: ["*"]
     ignore:
       # Major versions of the bundled services need a deliberate upgrade.
       - dependency-name: "*"

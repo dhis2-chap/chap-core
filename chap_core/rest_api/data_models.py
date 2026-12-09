@@ -1,6 +1,15 @@
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, create_model, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    create_model,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 from chap_core.api_types import BacktestParams, BacktestParamsBase, FeatureCollectionModel
@@ -18,6 +27,7 @@ from chap_core.database.tables import (
     DataSetMeta,
     QuantileTarget,
 )
+from chap_core.i18n import gettext
 
 
 class PredictionBase(BaseModel):
@@ -272,6 +282,18 @@ class MakeBacktestRequest(BacktestParamsBase):
     dataset_id: int = Field(description="Foreign key to the dataset the backtest evaluates against.")
 
 
+class MakeHpoBacktestRequest(DBModel):  # or BaseModel
+    """
+    Run HPO and evaluate the selected configuration using an existing backtest specification.
+    """
+
+    name: str = Field(description="Human-friendly name for the resulting backtest row.")
+    model_template_id: int
+    backtest_specification_id: int
+    additional_continuous_covariates: list[str] = Field(default_factory=list)
+    n_trials: int = Field(default=20, ge=1)
+
+
 class MakeBacktestsRequest(BacktestParamsBase):
     """Request to run several configured models on one dataset under one set of evaluation parameters.
 
@@ -370,6 +392,14 @@ class ModelTemplateRead(DBModel, ModelTemplateInformation, ModelTemplateMetaData
             "null for ordinary models."
         ),
     )
+    benchmarking: bool = Field(
+        default=False,
+        description="True when the model's marketplace entry opts it in to the marketplace benchmarks.",
+    )
+
+    @field_serializer("description", when_used="json")
+    def translate_description(self, value: str) -> str:
+        return gettext(value)
 
     # The horizon fields were renamed to match chapkit. Both spellings are served so a
     # client can move to `*PredictionPeriods` on its own schedule; drop these once none read them.
@@ -404,6 +434,10 @@ class ModelTemplateFromService(DBModel):
             "Role from the model's marketplace entry. 'comparison' flags the template as a comparison model; "
             "null makes it an ordinary model. Baselines are built into chap-core and cannot be set here."
         ),
+    )
+    benchmarking: bool = Field(
+        default=False,
+        description="Whether the model's marketplace entry opts it in to the marketplace benchmarks.",
     )
 
 

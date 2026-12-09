@@ -16,19 +16,29 @@ alias_generator=to_camel and FastAPI's response_model_by_alias defaults to True.
 """
 
 import dataclasses
+import hashlib
 import json
 import logging
+import tempfile
+import zipfile
+from io import BytesIO
+from pathlib import Path as FilePath
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal
 
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Path, Query, Request, UploadFile
 from pandas.api.types import is_numeric_dtype
+from pydantic import ValidationError as PydanticValidationError
 from redis.exceptions import RedisError
 from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
-from starlette.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.responses import Response, StreamingResponse
+from starlette.types import Message
 
 import chap_core.rest_api.db_worker_functions as wf
 from chap_core.api_types import BacktestParams, FeatureCollectionModel
@@ -45,6 +55,7 @@ from chap_core.database.dataset_tables import (
     DataSetCreateInfo,
     DataSetInfo,
     DataSetWithObservations,
+    DataSource,
 )
 from chap_core.database.model_spec_tables import ModelSpecRead
 from chap_core.database.model_templates_and_config_tables import (
@@ -72,6 +83,17 @@ from chap_core.database.tables import (
 )
 from chap_core.datatypes import HealthPopulationData, create_tsdataclass
 from chap_core.exceptions import BaselineTemplateConflict, ModelTemplateRevisionConflict
+from chap_core.file_io.dataset_files import (
+    MAX_FILE_BYTES,
+    MAX_UPLOAD_BYTES,
+    ColumnInfo,
+    DatasetFileError,
+    DatasetFileMetadata,
+    DatasetInfo,
+    read_locations,
+    read_observations,
+    write_dataset_files,
+)
 from chap_core.geometry import Polygons
 from chap_core.rest_api.authorization import ensure, require
 from chap_core.rest_api.baseline_runs import request_baselines_after_response
@@ -94,7 +116,9 @@ from chap_core.services import (
     alert_service,
     prediction_monitoring_service,
     prediction_setup_service,
+    selection_bias_service,
 )
+from chap_core.services.selection_bias_service import SelectionBias
 from chap_core.spatio_temporal_data.converters import observations_to_dataset
 
 from ...data_models import (
@@ -109,10 +133,13 @@ from ...data_models import (
     ConfiguredModelInfoRead,
     DataBaseResponse,
     DatasetCreate,
+    DatasetMakeRequest,
+    ImportSummaryResponse,
     JobResponse,
     ModelConfigurationCreate,
     ModelTemplateFromService,
     ModelTemplateRead,
+    ObservationColumns,
     PredictionParams,
     PredictionSetupCreate,
     PredictionSetupUpdate,
@@ -125,12 +152,11 @@ from ...leaderboard_models import (
     ReferenceModelResult,
     list_metric_info,
 )
-from .analytics import validate_full_dataset
+from .analytics import import_dataset, validate_full_dataset
 from .dependencies import (
     check_masked_ranges_match,
     get_job_request,
     get_session,
-    get_settings,
     get_settings_manager,
     model_job_metadata,
     reject_mask_indicator_input,
@@ -474,6 +500,65 @@ def get_backtest_specification(
         default_baseline_model=settings.default_baseline_model,
         **_specification_params(specification),
     )
+
+
+@router.get(
+    "/backtest-specifications/{specificationId}/selection-bias",
+    dependencies=[require(Permission.READ_BACKTESTS)],
+    response_model=SelectionBias,
+    tags=["Backtests"],
+    summary="Estimate how much picking the best model on a specification flatters it",
+)
+def get_backtest_specification_selection_bias(
+    specification_id: Annotated[int, Path(alias="specificationId")],
+    metric: Annotated[
+        str,
+        Query(description="Id of a mean-aggregated metric with a comparison operator, e.g. 'crps_log1p'."),
+    ] = "crps_log1p",
+    baseline: Annotated[
+        str | None,
+        Query(description="Name of the baseline model to compare with. Defaults to the installation's default."),
+    ] = None,
+    horizon_distance: Annotated[
+        int | None,
+        Query(
+            alias="horizonDistance",
+            ge=1,
+            description="Score only this horizon distance. By default every horizon distance is scored, as on "
+            "the leaderboard.",
+        ),
+    ] = None,
+    session: Session = Depends(get_session),
+):
+    """Estimate the selection bias of the model with the best comparison with the baseline over all split points.
+
+    Runs a bootstrap over the specification's own split points, after BBC-CV (Tsamardinos,
+    Greasidou and Borboudakis 2018). No model is run again and nothing is fitted. Each draw takes
+    split points with replacement, in blocks of ``blockSize`` consecutive ones, and picks its best
+    model. On the split points the draw left out, that pick is compared with the final model, the
+    one picked on all split points. The gap (final model's value minus the pick's value) is zero
+    when the draw picks the final model, and the estimated bias is the mean gap over the draws. A
+    model that wins every draw has no selection bias. ``nDrawsPicked`` of each candidate says how
+    often the draws pick it.
+
+    Candidates are the newest backtest of each model on the leaderboard, scored on the
+    forecasts all of them and the baseline made, at every horizon distance unless
+    ``horizonDistance`` picks one. With several horizon distances, a left-out split point is only
+    scored when it is more than ``gapSplits`` (largest minus smallest horizon distance) splits from
+    every drawn one, so the two share no target period. That takes more split points: 20 with
+    three horizon distances and 9 with two, against 4 with one.
+
+    The estimate of one specification is rough, and it is too low when models do well or badly
+    together for longer stretches than a block. 404 if the specification is unknown, 422 if the
+    metric or baseline is unknown or unsuitable, the baseline has not run, there are fewer than
+    two models, or fewer than half of the draws leave out a split point to score.
+    """
+    try:
+        return selection_bias_service.get_selection_bias(session, specification_id, metric, baseline, horizon_distance)
+    except selection_bias_service.SpecificationNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except selection_bias_service.SelectionBiasError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
 
 
 def _baseline_results(session: Session, specification_id: int) -> list[ReferenceModelResult]:
@@ -857,14 +942,14 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
     Heavier than the listing — for casual browsing, prefer ``/datasets``. 404 if the id
     is unknown.
     """
-    # dataset = session.exec(select(DataSet).where(DataSet.id == dataset_id)).first()
     dataset = session.get(DataSet, dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    assert len(dataset.observations) > 0
-    for obs in dataset.observations:
+    observations = DataSetManager(session).observations(dataset_id)
+    assert len(observations) > 0
+    for obs in observations:
         obs.value = obs.value if obs.value is None or np.isfinite(obs.value) else None
-    return dataset
+    return DataSetWithObservations.model_validate(dataset.model_dump() | {"observations": observations})
 
 
 @router.post(
@@ -876,7 +961,6 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
 def create_dataset(
     data: DatasetCreate,
     original_request: dict = Depends(get_job_request),
-    worker_settings=Depends(get_settings),
 ) -> JobResponse:
     """Import a dataset that carries just disease cases and population (no climate covariates inline), with polygons attached.
 
@@ -905,10 +989,131 @@ def create_dataset(
         data.name,
         masked_ranges=data.masked_ranges,
         target_column=data.target_column,
-        worker_config=worker_settings,
         **{JOB_REQUEST_KW: original_request},
     )
     return JobResponse(id=job.id)
+
+
+DATASET_FILE_PARTS: Final = ("observations", "locations")
+
+
+@router.post(
+    "/datasets/files",
+    dependencies=[require(Permission.WRITE_DATASETS)],
+    response_model=ImportSummaryResponse,
+    tags=["Datasets"],
+    summary="Import a dataset from Parquet files",
+)
+async def create_dataset_from_files(
+    request: Request,
+    dry_run: bool = Query(
+        False, description="If True, only run validation and do not import the dataset", alias="dryRun"
+    ),
+) -> ImportSummaryResponse:
+    """Import a dataset from two uploaded files: ``observations`` (Parquet) and ``locations`` (GeoParquet or GeoJSON).
+
+    Send them as a multipart form with exactly those two file parts. The observations file has a
+    ``location`` and a ``time_period`` column and one numeric column per feature. The locations
+    file has one row (or feature) per location, keyed by ``location``.
+
+    Dataset settings come from the observations file's ``chap.*`` Parquet metadata: the name,
+    target column (default ``disease_cases``), masked ranges, and a DHIS2 data element per column.
+    Without a name, the file name is used. Validation, the rejection summary, ``dryRun`` and the
+    queued import work as in ``POST /v1/analytics/make-dataset``.
+    """
+    uploads = await _read_dataset_file_parts(request)
+    return await run_in_threadpool(_import_dataset_files, uploads, dry_run)
+
+
+async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, bytes]]:
+    """Read the observations and locations file parts by name.
+
+    A DHIS2 route forwards each file twice (DHIS2-22596, in 2.40.10+, 2.41.7+, 2.42.3+ and 2.43):
+    first as a form field without a filename, then as the file. The field copies are allowed up to
+    the file size limit and dropped, so uploads work through a route until DHIS2 is fixed.
+
+    Starlette limits only text fields; file parts are spooled to disk whatever their size. So the
+    body is counted as it arrives and the upload stops with 413 once it passes ``MAX_UPLOAD_BYTES``,
+    also when a DHIS2 route sends it chunked, without a Content-Length.
+    """
+    too_large = HTTPException(status_code=413, detail=f"The upload is larger than {MAX_UPLOAD_BYTES} bytes")
+    if int(request.headers.get("content-length") or 0) > MAX_UPLOAD_BYTES:
+        raise too_large
+    received = 0
+
+    async def counted_receive() -> Message:
+        nonlocal received
+        message = await request.receive()
+        received += len(message.get("body", b""))
+        if received > MAX_UPLOAD_BYTES:
+            raise too_large
+        return message
+
+    form = await Request(request.scope, counted_receive).form(
+        max_files=2 * len(DATASET_FILE_PARTS),
+        max_fields=2 * len(DATASET_FILE_PARTS),
+        max_part_size=MAX_FILE_BYTES,
+    )
+    try:
+        unknown = sorted({name for name, _ in form.multi_items()} - set(DATASET_FILE_PARTS))
+        if unknown:
+            raise HTTPException(
+                status_code=422, detail=f"Unknown form parts: {', '.join(unknown)}. Send observations and locations."
+            )
+        uploads = {}
+        for name in DATASET_FILE_PARTS:
+            files = [value for value in form.getlist(name) if isinstance(value, StarletteUploadFile)]
+            if len(files) != 1:
+                raise HTTPException(status_code=422, detail=f"Send one {name} file as a file part")
+            if files[0].size is not None and files[0].size > MAX_FILE_BYTES:
+                raise HTTPException(status_code=413, detail=f"{name} is larger than {MAX_FILE_BYTES} bytes")
+            uploads[name] = (files[0].filename or name, await files[0].read())
+        return uploads
+    finally:
+        await form.close()
+
+
+def _import_dataset_files(uploads: dict[str, tuple[str, bytes]], dry_run: bool) -> ImportSummaryResponse:
+    """Read both files, turn them into a make-dataset request, and import it the same way."""
+    observations_name = uploads["observations"][0]
+    files = {
+        name: {"filename": filename, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        for name, (filename, data) in uploads.items()
+    }
+    try:
+        frame, metadata = read_observations(uploads["observations"][1])
+        geojson = read_locations(uploads["locations"][1])
+    except DatasetFileError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    # The raw bytes are no longer needed; free them before the values become Python lists.
+    uploads.clear()
+    features = [name for name in frame.columns if name not in ("location", "time_period")]
+    try:
+        make_request = DatasetMakeRequest(
+            name=metadata.dataset.name or PurePosixPath(observations_name).stem,
+            target_column=metadata.dataset.target_column,
+            masked_ranges=metadata.dataset.masked_ranges,
+            data_sources=[
+                DataSource(covariate=name, data_element_id=info.dhis2_data_element)
+                for name, info in metadata.columns.items()
+                if info.dhis2_data_element
+            ],
+            geojson=geojson,
+            provided_data_columns=ObservationColumns(
+                org_unit=frame["location"].tolist(),
+                period=frame["time_period"].tolist(),
+                values={
+                    name: frame[name].astype(object).where(frame[name].notna(), None).tolist() for name in features
+                },
+            ),
+        )
+    except PydanticValidationError as e:
+        raise HTTPException(status_code=422, detail=json.loads(e.json(include_url=False))) from e
+    # The job keeps its request for 7 days; keep a description of the files, never their contents.
+    original_request = files | {
+        "metadata": {"dataset": metadata.dataset.model_dump(mode="json"), "columns": sorted(metadata.columns)}
+    }
+    return import_dataset(make_request, original_request, dry_run)
 
 
 @router.post(
@@ -1005,6 +1210,51 @@ def get_dataset_csv(dataset_id: Annotated[int, Path(alias="datasetId")], session
     )
 
 
+@router.get(
+    "/datasets/{datasetId}/files",
+    dependencies=[require(Permission.EXPORT_DATASETS)],
+    tags=["Datasets"],
+    summary="Export a dataset as a zip of Parquet files",
+)
+def get_dataset_files(
+    dataset_id: Annotated[int, Path(alias="datasetId")],
+    file_format: Literal["parquet"] = Query("parquet", alias="format", description="Format of the files in the zip."),
+    session: Session = Depends(get_session),
+) -> Response:
+    """Download a dataset as ``dataset_{id}_parquet.zip``, holding ``observations.parquet`` and ``locations.parquet``.
+
+    The files are in the format ``POST /v1/crud/datasets/files`` imports, with the dataset's name,
+    target column, masked ranges and data sources in the observations file's ``chap.*`` metadata,
+    so the two files import back to the same dataset when they are within the upload's limits.
+    404 if the dataset id is unknown.
+    """
+    stored = session.get(DataSet, dataset_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    dataset = DataSetManager(session).to_dataset(dataset_id)
+    metadata = DatasetFileMetadata(
+        dataset=DatasetInfo(
+            name=stored.name, target_column=stored.target_column, masked_ranges=stored.masked_ranges or []
+        ),
+        columns={
+            source.covariate: ColumnInfo(dhis2_data_element=source.data_element_id)
+            for source in stored.data_sources or []
+        },
+    )
+    buffer = BytesIO()
+    with tempfile.TemporaryDirectory() as directory:
+        paths = write_dataset_files(dataset, FilePath(directory), metadata)
+        # The Parquet files are already compressed, so the zip only stores them.
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+            for path in paths:
+                archive.write(path, arcname=path.name)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename=dataset_{dataset_id}_{file_format}.zip"},
+    )
+
+
 @router.delete(
     "/datasets/{datasetId}",
     dependencies=[require(Permission.DELETE_DATASETS)],
@@ -1078,8 +1328,8 @@ def add_model_template_from_service(
     This is how ``chap-admin install`` registers a model once its service is up, and how
     a custom image without a marketplace entry becomes a model in CHAP. A version is
     write-once, so repeating the call returns the stored row (and shows it again if it
-    was retired). The ``role`` from the model's marketplace entry is set on the stored
-    template on every call. The service must be registered in the v2 service registry and
+    was retired). The ``role`` and ``benchmarking`` flag from the model's marketplace entry
+    are set on the stored template on every call. The service must be registered in the v2 service registry and
     reachable. 404 if it is not registered, 409 if it reports no git revision or another
     revision than the one stored under its version, or uses the name of a built-in
     baseline, 502 if it cannot be read.
@@ -1096,6 +1346,7 @@ def add_model_template_from_service(
         raise HTTPException(status_code=502, detail=f"Could not read the service at {service.url}: {error}") from error
     template = SessionWrapper(session=session).get_model_template(template_id)
     template.role = request.role
+    template.benchmarking = request.benchmarking
     session.add(template)
     session.commit()
     return ModelTemplateRead.model_validate(template)
@@ -1204,7 +1455,9 @@ def add_configured_model(
     Use this when an operator has filled out the configuration form for a template
     (lags, precision, extra covariates, ...) and wants to save it. The new row
     inherits whether the template originated from a CHAPKit service. Returns 404 if
-    the template id is unknown.
+    the template id is unknown, and 422 if the option values do not match the template's
+    options or set ``prediction_periods`` or ``additional_continuous_covariates``, which
+    Chap sets itself.
     """
     session_wrapper = SessionWrapper(session=session)
     model_template_id = model_configuration.model_template_id
@@ -1214,15 +1467,18 @@ def add_configured_model(
     if template is None:
         raise HTTPException(status_code=404, detail="Model template not found")
     uses_chapkit = template.uses_chapkit
-    db_id = session_wrapper.add_configured_model(
-        model_template_id,
-        ModelConfiguration(
-            user_option_values=model_configuration.user_option_values,
-            additional_continuous_covariates=model_configuration.additional_continuous_covariates,
-        ),
-        configuration_name,
-        uses_chapkit=uses_chapkit,
-    )
+    try:
+        db_id = session_wrapper.add_configured_model(
+            model_template_id,
+            ModelConfiguration(
+                user_option_values=model_configuration.user_option_values,
+                additional_continuous_covariates=model_configuration.additional_continuous_covariates,
+            ),
+            configuration_name,
+            uses_chapkit=uses_chapkit,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     return session.get(ConfiguredModelDB, db_id)
 
 
@@ -1368,8 +1624,8 @@ def approve_alerts(request: AlertApprovalRequest, session: Session = Depends(get
     """Move a set of alerts through the release gate in one go.
 
     Reviewers work through a queue and decide on several alerts at a time, so the whole
-    set is applied atomically — if any id is unknown, nothing is written and you get a
-    404. `approved` clears them for dissemination; `declined` records a deliberate
+    set is applied atomically — if any id is unknown, nothing is written and you get
+    a 404. `approved` clears them for dissemination; `declined` records a deliberate
     decision not to release, so they do not come back around for re-triage.
 
     This gate is about dissemination, not epidemiology: it says a human cleared the
@@ -1756,7 +2012,6 @@ def run_prediction_setup(
     http_request: Request,
     original_request: dict = Depends(get_job_request),
     session: Session = Depends(get_session),
-    worker_settings=Depends(get_settings),
 ):
     """Run a forecast from a saved setup using observations supplied directly in the request body — the manual equivalent of what the cron schedule does automatically.
 
@@ -1847,7 +2102,6 @@ def run_prediction_setup(
         prediction_params=prediction_params,
         prediction_setup_id=prediction_setup_id,
         configured_model_id=setup.configured_model_id,
-        worker_config=worker_settings,
         **{
             JOB_REQUEST_KW: original_request,
             JOB_TYPE_KW: JobType.PREDICTION,
