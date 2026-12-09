@@ -115,7 +115,7 @@ def move_all(connection: sa.Connection) -> int:
     )
     if not ids:
         return 0
-    root = get_settings().data / DATASETS_FOLDER
+    root = (get_settings().data / DATASETS_FOLDER).resolve()
     _check_writable(root)
     logger.info("Moving %d dataset(s) stored as observation rows to files in %s", len(ids), root)
     written: dict[int, tuple[Path, str]] = {}
