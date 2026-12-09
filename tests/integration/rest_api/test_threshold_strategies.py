@@ -5,7 +5,7 @@ from typing import get_args
 import pandas as pd
 import pytest
 
-from chap_core.database.dataset_move import move_all
+from tests.dataset_rows import move_all
 from chap_core.assessment.thresholds import (
     get_threshold_strategy,
     list_threshold_strategies,

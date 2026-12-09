@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlmodel import SQLModel
 
-from chap_core.database.dataset_move import move_all
+from tests.dataset_rows import move_all
 from chap_core import util
 from chap_core.api_types import RequestV1
 from chap_core.assessment.dataset_splitting import train_test_generator
@@ -268,8 +268,8 @@ def edit_stored_dataset():
 def move_to_rows():
     """Turn a saved dataset into one stored as observation rows, as datasets were before file storage.
 
-    Its values are written as rows and its folder removed. Run ``dataset_move.move_all`` after it,
-    as Chap does at startup, to test the move.
+    Its values are written as rows and its folder removed. Run ``tests.dataset_rows.move_all`` after
+    it, as upgrading does, to test the move.
     """
     from chap_core.database import dataset_store
     from chap_core.database.dataset_manager import DataSetManager
@@ -291,8 +291,8 @@ def move_to_rows():
 
 @pytest.fixture
 def moved_from_rows(move_to_rows):
-    """Turn a saved dataset into observation rows, then move it back to files as Chap does at startup."""
-    from chap_core.database.dataset_move import move_all
+    """Turn a saved dataset into observation rows, then move it back to files as upgrading does."""
+    from tests.dataset_rows import move_all
 
     def moved(session, dataset_id):
         move_to_rows(session, dataset_id)

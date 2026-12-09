@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import inspect
 from sqlmodel import Session
 
-from chap_core.database.dataset_move import move_all
+from tests.dataset_rows import move_all
 from chap_core.assessment.evaluation import Evaluation
 from chap_core.database.database import SessionWrapper
 from chap_core.database.dataset_tables import DataSet, Observation

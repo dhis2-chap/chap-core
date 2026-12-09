@@ -24,7 +24,7 @@ from ..models import ModelTemplate
 from ..models.configured_model import ConfiguredModel
 from ..models.external_chapkit_model import ExternalChapkitModelTemplate
 from ..services.model_marketplace import RESERVED_CONFIG_KEYS
-from . import dataset_move, dataset_store
+from . import dataset_store
 from .dataset_manager import DataSetManager
 from .dataset_tables import DataSet
 from .model_spec_tables import ModelSpecRead
@@ -863,6 +863,7 @@ def _run_alembic_migrations(engine):
 
         # Create Alembic config
         alembic_cfg = Config(str(alembic_ini_path))
+        alembic_cfg.attributes["configure_logger"] = False
 
         # Pass the engine connection to Alembic for programmatic usage
         with engine.connect() as connection:
@@ -945,8 +946,6 @@ def create_db_and_tables():
 
             seed_configured_models_from_config_dir(session.session)
             dataset_store.check_writable()
-            # Before the API answers and the worker starts, so every dataset is read from files.
-            dataset_move.move_all(session.session)
             check_dataset_folders(DataSetManager(session.session))
             _report_orphan_dataset_folders(DataSetManager(session.session))
             # seed_example_datasets(session)

@@ -9,7 +9,7 @@ from geojson_pydantic import Point
 from sqlmodel import select, Session
 
 from chap_core.database.dataset_manager import DataSetManager
-from chap_core.database.dataset_move import move_all
+from tests.dataset_rows import move_all
 from chap_core.api_types import FeatureCollectionModel, FeatureModel
 from chap_core.database.dataset_tables import DataSet, Observation, DataSource
 from chap_core.database.tables import (

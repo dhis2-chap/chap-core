@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 from sqlmodel import Session, select
 
-from chap_core.database.dataset_move import move_all
+from tests.dataset_rows import move_all
 from chap_core.database.dataset_tables import DataSet, Observation
 from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelTemplateDB
 from chap_core.database.tables import (

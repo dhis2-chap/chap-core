@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
-from chap_core.database.dataset_move import move_all
+from tests.dataset_rows import move_all
 from chap_core.assessment.backtest_plots.db_dimensions import (
     HorizonDistanceDimension,
     LocationDimension,

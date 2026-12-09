@@ -9,10 +9,11 @@ from alembic import context
 # access to the values within the .ini file in use.
 config = context.config
 
-# Interpret the config file for Python logging.
-# This line sets up loggers basically. Loggers that already exist, such as the
-# worker's status logger, must stay enabled.
-if config.config_file_name is not None:
+# Interpret the config file for Python logging when run from the alembic command.
+# Chap's startup passes configure_logger False to keep its own logging: the ini sets
+# the root logger to WARNING, which would hide what Chap logs after the migrations.
+# Loggers that already exist, such as the worker's status logger, must stay enabled.
+if config.config_file_name is not None and config.attributes.get("configure_logger", True):
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Import all SQLModel models to ensure they are registered with metadata

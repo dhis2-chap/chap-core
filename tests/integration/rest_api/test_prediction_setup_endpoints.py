@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from sqlmodel import Session, select
 
-from chap_core.database.dataset_move import move_all
+from tests.dataset_rows import move_all
 from chap_core.api_types import BacktestParams, PredictionEntry
 from chap_core.assessment.metrics import get_comparison_description
 from chap_core.database.database import SessionWrapper
