@@ -409,15 +409,13 @@ def check_dataset_for_model(
     Covariates the ``configuration`` adds must be in the dataset too.
     With ``strict``, raises ValueError; otherwise logs a warning.
     """
-    from chap_core.feature_generators import GEN_PREFIX
-    from chap_core.services.dataset_validation import check_model_requirements
+    from chap_core.services.dataset_validation import check_model_requirements, missing_covariates
 
     errors = [issue.message for issue in check_model_requirements(dataset, template_config) if issue.level == "error"]
-    dataset_fields = set(dataset.field_names())
+    additional = configuration.additional_continuous_covariates if configuration is not None else []
     errors.extend(
-        f"Configured covariate '{covariate}' not found in dataset. Available fields: {sorted(dataset_fields)}"
-        for covariate in (configuration.additional_continuous_covariates if configuration is not None else [])
-        if not covariate.startswith(GEN_PREFIX) and covariate not in dataset_fields
+        f"Configured covariate '{covariate}' not found in dataset. Available fields: {sorted(dataset.field_names())}"
+        for covariate in missing_covariates(dataset, additional)
     )
     if errors:
         _report(

@@ -1,9 +1,10 @@
 import json
+from collections.abc import Sequence
 
 import pandas as pd
 
 from chap_core.api_types import FeatureCollectionModel
-from chap_core.database.dataset_tables import DataSet
+from chap_core.database.dataset_tables import DataSet, ObservationBase
 from chap_core.datatypes import create_tsdataclass
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet as _DataSet
 
@@ -32,9 +33,10 @@ def observations_to_dataset(dataclass, observations, fill_missing=False):
     return new_dataset
 
 
-def dataset_model_to_dataset(dataset: DataSet):
+def dataset_model_to_dataset(dataset: DataSet, observations: Sequence[ObservationBase]):
+    """Build a ``_DataSet`` from a dataset row and its observations, with the row's polygons."""
     dataclass = create_tsdataclass(dataset.covariates)
-    ds = observations_to_dataset(dataclass, dataset.observations)
+    ds = observations_to_dataset(dataclass, observations)
     if dataset.geojson is not None:
         geojson = dataset.geojson
         if isinstance(geojson, str):

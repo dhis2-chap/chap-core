@@ -44,8 +44,8 @@ class DatasetPlot(ABC):
         self._geojson = geojson
 
     @classmethod
-    def from_dataset_model(cls, dataset_model):
-        ds = dataset_model_to_dataset(dataset_model)
+    def from_dataset_model(cls, dataset_model, observations):
+        ds = dataset_model_to_dataset(dataset_model, observations)
         return cls.from_dataset(ds)
 
     @classmethod
@@ -121,13 +121,13 @@ def list_dataset_plots() -> list[dict]:
     ]
 
 
-def create_plot_from_dataset(plot_id: str, dataset):
-    """Create a plot spec from a dataset model using the registry."""
+def create_plot_from_dataset(plot_id: str, dataset, observations):
+    """Create a plot spec from a dataset model and its observations using the registry."""
     plot_cls = get_dataset_plot(plot_id)
     if plot_cls is None:
         available = ", ".join(_dataset_plots_registry.keys())
         raise ValueError(f"Unknown plot type: {plot_id}. Available: {available}")
-    plotter = plot_cls.from_dataset_model(dataset)
+    plotter = plot_cls.from_dataset_model(dataset, observations)
     return plotter.plot_spec()
 
 

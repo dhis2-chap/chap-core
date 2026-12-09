@@ -220,6 +220,17 @@ def test_weekly_to_pandas(weekly_period_range):
     assert all(pr == weekly_period_range)
 
 
+def test_to_pandas_returns_an_independent_series(weekly_period_range, period_range):
+    first = weekly_period_range.topandas()
+    first.iloc[0] = pd.Period("1999-01-04", freq="W")
+    assert [str(p) for p in weekly_period_range.topandas()] == [
+        "2019-12-30/2020-01-05",
+        "2020-01-06/2020-01-12",
+        "2020-01-13/2020-01-19",
+    ]
+    assert [str(p) for p in period_range.topandas()] == [p.to_string() for p in period_range]
+
+
 def test_period_range_str(period_range):
     result = str(period_range)
     assert result == f"PeriodRange({period_range[0]}..{period_range[-1]})"

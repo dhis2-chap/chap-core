@@ -162,7 +162,7 @@ Every permission, what it allows, and which built-in tiers hold it:
 | Permission | Allows | `viewer` | `analyst` | `admin` |
 | --- | --- | --- | --- | --- |
 | `read:datasets` | Listing datasets, dataset plots, computing thresholds | yes | yes | yes |
-| `export:datasets` | A dataset's observations: the dataset itself, and its `/df` and `/csv` downloads | | yes | yes |
+| `export:datasets` | A dataset's observations: the dataset itself, and its `/df`, `/csv` and `/files` downloads | | yes | yes |
 | `write:datasets` | Importing datasets | | yes | yes |
 | `delete:datasets` | Deleting datasets | | | yes |
 | `read:models` | Listing model templates and configured models | yes | yes | yes |
@@ -226,6 +226,7 @@ the fixed lists clients choose from, such as plot types, weather providers and t
 | POST | `/v1/crud/datasets/files` | `write:datasets` |
 | GET | `/v1/crud/datasets/{datasetId}/df` | `export:datasets` |
 | GET | `/v1/crud/datasets/{datasetId}/csv` | `export:datasets` |
+| GET | `/v1/crud/datasets/{datasetId}/files` | `export:datasets` |
 | GET | `/v1/crud/model-templates` | `read:models` |
 | POST | `/v1/crud/model-templates/from-service` | `write:models` |
 | DELETE | `/v1/crud/model-templates/{modelTemplateId}` | `delete:models` |

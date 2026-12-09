@@ -68,9 +68,12 @@ def _prepare_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     """Convert a DataFrame to the columns/data format expected by CHAPKit."""
     if "time_period" in df.columns:
         df = df.copy()
-        df["time_period"] = df["time_period"].apply(
-            lambda x: pandas_period_to_string(x) if hasattr(x, "freqstr") else str(x)
-        )
+        # A dataset repeats the same few periods for every location, so each is converted once.
+        strings = {
+            period: pandas_period_to_string(period) if hasattr(period, "freqstr") else str(period)
+            for period in df["time_period"].unique()
+        }
+        df["time_period"] = df["time_period"].map(strings)
     df = df.replace({np.nan: None})
     return {"columns": df.columns.tolist(), "data": df.values.tolist()}
 

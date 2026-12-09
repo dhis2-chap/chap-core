@@ -19,6 +19,10 @@ import dataclasses
 import hashlib
 import json
 import logging
+import tempfile
+import zipfile
+from io import BytesIO
+from pathlib import Path as FilePath
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal
 
@@ -33,7 +37,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
-from starlette.responses import StreamingResponse
+from starlette.responses import Response, StreamingResponse
 from starlette.types import Message
 
 import chap_core.rest_api.db_worker_functions as wf
@@ -82,9 +86,13 @@ from chap_core.exceptions import BaselineTemplateConflict, ModelTemplateRevision
 from chap_core.file_io.dataset_files import (
     MAX_FILE_BYTES,
     MAX_UPLOAD_BYTES,
+    ColumnInfo,
     DatasetFileError,
+    DatasetFileMetadata,
+    DatasetInfo,
     read_locations,
     read_observations,
+    write_dataset_files,
 )
 from chap_core.geometry import Polygons
 from chap_core.rest_api.authorization import ensure, require
@@ -149,7 +157,6 @@ from .dependencies import (
     check_masked_ranges_match,
     get_job_request,
     get_session,
-    get_settings,
     get_settings_manager,
     model_job_metadata,
     reject_mask_indicator_input,
@@ -935,14 +942,14 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
     Heavier than the listing — for casual browsing, prefer ``/datasets``. 404 if the id
     is unknown.
     """
-    # dataset = session.exec(select(DataSet).where(DataSet.id == dataset_id)).first()
     dataset = session.get(DataSet, dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    assert len(dataset.observations) > 0
-    for obs in dataset.observations:
+    observations = DataSetManager(session).observations(dataset_id)
+    assert len(observations) > 0
+    for obs in observations:
         obs.value = obs.value if obs.value is None or np.isfinite(obs.value) else None
-    return dataset
+    return DataSetWithObservations.model_validate(dataset.model_dump() | {"observations": observations})
 
 
 @router.post(
@@ -954,7 +961,6 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
 def create_dataset(
     data: DatasetCreate,
     original_request: dict = Depends(get_job_request),
-    worker_settings=Depends(get_settings),
 ) -> JobResponse:
     """Import a dataset that carries just disease cases and population (no climate covariates inline), with polygons attached.
 
@@ -983,7 +989,6 @@ def create_dataset(
         data.name,
         masked_ranges=data.masked_ranges,
         target_column=data.target_column,
-        worker_config=worker_settings,
         **{JOB_REQUEST_KW: original_request},
     )
     return JobResponse(id=job.id)
@@ -1004,7 +1009,6 @@ async def create_dataset_from_files(
     dry_run: bool = Query(
         False, description="If True, only run validation and do not import the dataset", alias="dryRun"
     ),
-    worker_settings=Depends(get_settings),
 ) -> ImportSummaryResponse:
     """Import a dataset from two uploaded files: ``observations`` (Parquet) and ``locations`` (GeoParquet or GeoJSON).
 
@@ -1018,7 +1022,7 @@ async def create_dataset_from_files(
     queued import work as in ``POST /v1/analytics/make-dataset``.
     """
     uploads = await _read_dataset_file_parts(request)
-    return await run_in_threadpool(_import_dataset_files, uploads, dry_run, worker_settings)
+    return await run_in_threadpool(_import_dataset_files, uploads, dry_run)
 
 
 async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, bytes]]:
@@ -1069,9 +1073,7 @@ async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, byt
         await form.close()
 
 
-def _import_dataset_files(
-    uploads: dict[str, tuple[str, bytes]], dry_run: bool, worker_settings
-) -> ImportSummaryResponse:
+def _import_dataset_files(uploads: dict[str, tuple[str, bytes]], dry_run: bool) -> ImportSummaryResponse:
     """Read both files, turn them into a make-dataset request, and import it the same way."""
     observations_name = uploads["observations"][0]
     files = {
@@ -1111,7 +1113,7 @@ def _import_dataset_files(
     original_request = files | {
         "metadata": {"dataset": metadata.dataset.model_dump(mode="json"), "columns": sorted(metadata.columns)}
     }
-    return import_dataset(make_request, original_request, dry_run, worker_settings)
+    return import_dataset(make_request, original_request, dry_run)
 
 
 @router.post(
@@ -1205,6 +1207,51 @@ def get_dataset_csv(dataset_id: Annotated[int, Path(alias="datasetId")], session
         iter([csv_content]),
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename=dataset_{dataset_id}.csv"},
+    )
+
+
+@router.get(
+    "/datasets/{datasetId}/files",
+    dependencies=[require(Permission.EXPORT_DATASETS)],
+    tags=["Datasets"],
+    summary="Export a dataset as a zip of Parquet files",
+)
+def get_dataset_files(
+    dataset_id: Annotated[int, Path(alias="datasetId")],
+    file_format: Literal["parquet"] = Query("parquet", alias="format", description="Format of the files in the zip."),
+    session: Session = Depends(get_session),
+) -> Response:
+    """Download a dataset as ``dataset_{id}_parquet.zip``, holding ``observations.parquet`` and ``locations.parquet``.
+
+    The files are in the format ``POST /v1/crud/datasets/files`` imports, with the dataset's name,
+    target column, masked ranges and data sources in the observations file's ``chap.*`` metadata,
+    so the two files import back to the same dataset when they are within the upload's limits.
+    404 if the dataset id is unknown.
+    """
+    stored = session.get(DataSet, dataset_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    dataset = DataSetManager(session).to_dataset(dataset_id)
+    metadata = DatasetFileMetadata(
+        dataset=DatasetInfo(
+            name=stored.name, target_column=stored.target_column, masked_ranges=stored.masked_ranges or []
+        ),
+        columns={
+            source.covariate: ColumnInfo(dhis2_data_element=source.data_element_id)
+            for source in stored.data_sources or []
+        },
+    )
+    buffer = BytesIO()
+    with tempfile.TemporaryDirectory() as directory:
+        paths = write_dataset_files(dataset, FilePath(directory), metadata)
+        # The Parquet files are already compressed, so the zip only stores them.
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+            for path in paths:
+                archive.write(path, arcname=path.name)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename=dataset_{dataset_id}_{file_format}.zip"},
     )
 
 
@@ -1965,7 +2012,6 @@ def run_prediction_setup(
     http_request: Request,
     original_request: dict = Depends(get_job_request),
     session: Session = Depends(get_session),
-    worker_settings=Depends(get_settings),
 ):
     """Run a forecast from a saved setup using observations supplied directly in the request body — the manual equivalent of what the cron schedule does automatically.
 
@@ -2056,7 +2102,6 @@ def run_prediction_setup(
         prediction_params=prediction_params,
         prediction_setup_id=prediction_setup_id,
         configured_model_id=setup.configured_model_id,
-        worker_config=worker_settings,
         **{
             JOB_REQUEST_KW: original_request,
             JOB_TYPE_KW: JobType.PREDICTION,

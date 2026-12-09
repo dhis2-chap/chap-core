@@ -158,10 +158,10 @@ rm -f ./comparison_doctest.csv
 
 ### Output Format
 
-The CSV contains one row per evaluation with metadata and metric columns:
+The CSV contains one row per evaluation with metadata columns and one column per metric. Without `--metric-ids`, every available metric is exported. The example shows five of them:
 
 ```csv
-filename,model_name,model_version,rmse_aggregate,mae_aggregate,crps,ratio_within_10th_90th,ratio_within_25th_75th
+filename,model_name,model_version,rmse,mae,crps,coverage_10_90,coverage_25_75
 model_a_eval.nc,minimalist_example_r,1.0.0,45.2,32.1,0.045,0.85,0.65
 model_b_eval.nc,chap_auto_ewars_weekly,2.0.0,38.7,28.4,0.038,0.88,0.70
 ```
@@ -170,11 +170,20 @@ model_b_eval.nc,chap_auto_ewars_weekly,2.0.0,38.7,28.4,0.038,0.88,0.70
 
 | Metric ID | Description |
 |-----------|-------------|
-| `rmse_aggregate` | Root Mean Squared Error (across all data) |
-| `mae_aggregate` | Mean Absolute Error (across all data) |
+| `rmse` | Root Mean Squared Error |
+| `mae` | Mean Absolute Error |
+| `mape` | Mean Absolute Percentage Error |
 | `crps` | Continuous Ranked Probability Score |
-| `ratio_within_10th_90th` | Coverage ratio for 10th-90th percentile interval |
-| `ratio_within_25th_75th` | Coverage ratio for 25th-75th percentile interval |
+| `crps_log1p` | CRPS on log(1+x)-transformed forecasts and observations |
+| `crps_norm` | CRPS divided by the range of the observed values that have a forecast |
+| `coverage_10_90` | Share of observations inside the 10th-90th percentile interval |
+| `coverage_25_75` | Share of observations inside the 25th-75th percentile interval |
+| `winkler_score_10_90` | Winkler score for the 10th-90th percentile interval |
+| `winkler_score_25_75` | Winkler score for the 25th-75th percentile interval |
+| `winkler_score_10_90_log1p` | Winkler score for the 10th-90th percentile interval on log(1+x)-transformed values |
+| `winkler_score_25_75_log1p` | Winkler score for the 25th-75th percentile interval on log(1+x)-transformed values |
+| `ratio_above_truth` | Share of forecast samples above the observed value (0.5 is unbiased) |
+| `org_unit_ranking` | Spearman rank correlation between forecast and observed incidence across org units, averaged over time periods (empty when the data has no population) |
 
 ### Selecting Specific Metrics
 
