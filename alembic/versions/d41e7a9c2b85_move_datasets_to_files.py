@@ -14,7 +14,8 @@ fails, every reason is logged, the folders are removed and the database is left 
 starting again retries them all. The rows are then pointed at their folders and the observation
 rows deleted in the migration's transaction. On Postgres, the table is then truncated once empty,
 so the database gives back the rows' space, indexes included, at the upgrade rather than at the
-next vacuum. There is no downgrade: going back to an older version means restoring a backup.
+next vacuum. The downgrade refuses while any dataset is stored as files: going back to an older
+version means restoring a backup.
 
 This revision writes file format version 1 with its own copy of the writer, into
 `<CHAP_DATA>/datasets` on disk, and reads the tables through plain SQL, so later changes to Chap's
@@ -99,7 +100,23 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Nothing to undo in the schema; the moved rows come back only by restoring a backup."""
+    """Refuse while any dataset is stored as files: the rows come back only by restoring a backup.
+
+    The revision before this one drops `storage_path`, so going on past here would leave every
+    stored dataset without its observations and its folder unclaimed. A database without stored
+    datasets has nothing to lose and is let through.
+    """
+    if context.is_offline_mode():
+        raise RuntimeError("Downgrading past the move of datasets to files needs a live database")
+    stored = op.get_bind().execute(
+        sa.select(sa.func.count()).select_from(dataset_table).where(dataset_table.c.storage_path.is_not(None))
+    )
+    count = stored.scalar_one()
+    if count:
+        raise RuntimeError(
+            f"{count} dataset(s) are stored as files, and downgrading would lose them: their observation "
+            "rows were deleted when they moved. Restore the backup taken before the upgrade instead."
+        )
 
 
 def move_all(connection: sa.Connection) -> int:
