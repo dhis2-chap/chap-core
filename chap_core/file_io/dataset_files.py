@@ -266,9 +266,12 @@ def write_dataset_files(
 
     The locations come from ``polygons`` when given, and from the dataset's own polygons otherwise.
     """
-    metadata = metadata or DatasetFileMetadata()
     polygons = polygons if polygons is not None else dataset.polygons
-    directory.mkdir(parents=True, exist_ok=True)
+    return write_frame_files(observations_frame(dataset), directory, metadata, polygons)
+
+
+def observations_frame(dataset: DataSet) -> pd.DataFrame:
+    """The wide observations of ``dataset``: ``location``, ``time_period``, then one column per feature."""
     features = list(dataset.field_names())
     frames = [
         pd.DataFrame(
@@ -280,7 +283,23 @@ def write_dataset_files(
         )
         for location, data in dataset.items()
     ]
-    observations = pd.concat(frames, ignore_index=True).sort_values(["location", "time_period"], kind="stable")
+    return pd.concat(frames, ignore_index=True)
+
+
+def write_frame_files(
+    observations: pd.DataFrame,
+    directory: Path,
+    metadata: DatasetFileMetadata | None = None,
+    polygons: FeatureCollectionModel | None = None,
+) -> tuple[Path, Path]:
+    """Write ``observations.parquet`` from a wide frame, and ``locations.parquet`` from ``polygons``, into ``directory``.
+
+    ``observations`` has ``location``, ``time_period`` and one float column per feature. The file is
+    sorted by location, then period.
+    """
+    metadata = metadata or DatasetFileMetadata()
+    directory.mkdir(parents=True, exist_ok=True)
+    observations = observations.sort_values(["location", "time_period"], kind="stable")
     table = pa.Table.from_pandas(observations, preserve_index=False)
     table = table.replace_schema_metadata({**(table.schema.metadata or {}), **metadata_keys(metadata)})
     observations_path = directory / "observations.parquet"

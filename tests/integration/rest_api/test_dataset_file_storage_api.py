@@ -2,7 +2,7 @@
 
 Each dataset is uploaded with ``POST /v1/crud/datasets/files`` and its import job run in this
 process. The folder it lands in is checked against the uploaded files, and every dataset endpoint
-is compared with the same upload stored as observation rows.
+is compared with the same upload stored as rows and moved to files, as at an upgrade.
 """
 
 import io
@@ -126,11 +126,9 @@ ENDPOINTS = [
 
 
 @pytest.mark.parametrize("name", DATASETS)
-def test_the_api_answers_the_same_for_an_upload_stored_as_files_and_as_rows(
-    import_worker, clean_engine, move_to_rows, name
-):
+def test_the_api_answers_the_same_for_an_upload_moved_from_rows(import_worker, clean_engine, moved_from_rows, name):
     with Session(clean_engine) as session:
-        rows_id = move_to_rows(session, _upload(import_worker, name))
+        moved_id = moved_from_rows(session, _upload(import_worker, name))
     files_id = _upload(import_worker, name)
 
     expected = json.loads((SAMPLES / name / "expected.json").read_text())
@@ -139,20 +137,20 @@ def test_the_api_answers_the_same_for_an_upload_stored_as_files_and_as_rows(
     assert len(dataset["orgUnits"]) == expected["importedCount"]
 
     for path in ENDPOINTS:
-        from_rows = client.get(path.format(id=rows_id))
+        moved = client.get(path.format(id=moved_id))
         from_files = client.get(path.format(id=files_id))
-        assert from_rows.status_code == from_files.status_code == 200, path
+        assert moved.status_code == from_files.status_code == 200, path
         if path.endswith("/files"):
-            rows_frames, files_frames = _zip_frames(from_rows.content), _zip_frames(from_files.content)
-            assert rows_frames.keys() == files_frames.keys()
-            for member in rows_frames:
-                pd.testing.assert_frame_equal(files_frames[member], rows_frames[member])
+            moved_frames, files_frames = _zip_frames(moved.content), _zip_frames(from_files.content)
+            assert moved_frames.keys() == files_frames.keys()
+            for member in moved_frames:
+                pd.testing.assert_frame_equal(files_frames[member], moved_frames[member])
         elif path.endswith("/csv"):
-            assert from_files.text == from_rows.text, path
+            assert from_files.text == moved.text, path
         else:
-            body_rows, body_files = from_rows.json(), from_files.json()
-            if isinstance(body_rows, dict):
+            body_moved, body_files = moved.json(), from_files.json()
+            if isinstance(body_moved, dict):
                 for key in ("id", "created"):
-                    body_rows.pop(key, None)
+                    body_moved.pop(key, None)
                     body_files.pop(key, None)
-            assert body_files == body_rows, path
+            assert body_files == body_moved, path

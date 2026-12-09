@@ -8,6 +8,8 @@ import pytest
 from geojson_pydantic import Point
 from sqlmodel import select, Session
 
+from chap_core.database.dataset_manager import DataSetManager
+from chap_core.database.dataset_move import move_all
 from chap_core.api_types import FeatureCollectionModel, FeatureModel
 from chap_core.database.dataset_tables import DataSet, Observation, DataSource
 from chap_core.database.tables import (
@@ -421,7 +423,9 @@ def p_seeded_engine(
 ):
     from sqlmodel import Session
 
-    with Session(base_engine) as session:
+    # The fixtures' observation objects are reused for requests; they must keep their values after
+    # the move to files deletes their rows.
+    with Session(base_engine, expire_on_commit=False) as session:
         # Don't add observations separately - they will be added via the datasets
         session.add(prediction)
         session.add(backtest)
@@ -430,20 +434,19 @@ def p_seeded_engine(
         session.add(dataset_with_nans)
         session.add(backtest_with_nans)
         session.commit()
+        move_all(session)
         session.refresh(prediction)
-        all_observations = session.exec(select(Observation)).all()
-        for obs in all_observations:
-            print(obs)
-        d_observations = list(session.exec(select(DataSet).where(DataSet.name == "testing dataset")).one().observations)
-        assert d_observations, d_observations
-        observations = list(
-            session.exec(select(Backtest).where(Backtest.name == "test backtest")).one().dataset.observations
+        manager = DataSetManager(session)
+        dataset_id = session.exec(select(DataSet.id).where(DataSet.name == "testing dataset")).one()
+        assert manager.observations(dataset_id)
+        backtest_dataset_id = session.exec(select(Backtest.dataset_id).where(Backtest.name == "test backtest")).one()
+        assert manager.observations(backtest_dataset_id)
+        nan_dataset_id = session.exec(
+            select(Backtest.dataset_id).where(Backtest.name == "test_backtest_with_nans")
+        ).one()
+        assert any(obs.value is None for obs in manager.observations(nan_dataset_id)), (
+            "No NaN observations found in dataset_with_nans"
         )
-        obs_with_nan = list(
-            session.exec(select(Backtest).where(Backtest.name == "test_backtest_with_nans")).one().dataset.observations
-        )
-        assert any(obs.value is None for obs in obs_with_nan), "No NaN observations found in dataset_with_nans"
-        assert observations, observations
 
     return base_engine
 
@@ -493,4 +496,5 @@ def weekly_dataset_id(
     dataset.period_type = "week"
     seeded_session.add(dataset)
     seeded_session.commit()
+    move_all(seeded_session)
     return dataset.id

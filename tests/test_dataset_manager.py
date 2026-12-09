@@ -16,15 +16,15 @@ from chap_core.spatio_temporal_data.converters import observations_to_dataframe,
 EXAMPLE_DATA = Path(__file__).parent.parent / "example_data"
 
 
-@pytest.fixture(params=["file", "rows"])
-def dataset_id(request, engine, health_population_data, move_to_rows):
-    """A saved dataset, stored once as files and once as observation rows not yet moved to files."""
+@pytest.fixture(params=["file", "moved"])
+def dataset_id(request, engine, health_population_data, moved_from_rows):
+    """A saved dataset, stored once as files and once as rows then moved to files, as at an upgrade."""
     with Session(engine) as session:
         dataset_id = DataSetManager(session).save_dataset(
             DataSetCreateInfo(name="health_population"), health_population_data, None
         )
-        if request.param == "rows":
-            move_to_rows(session, dataset_id)
+        if request.param == "moved":
+            moved_from_rows(session, dataset_id)
         return dataset_id
 
 

@@ -12,7 +12,7 @@ Follow these steps if you already have Chap Core installed and want to update to
 
 ## 1. Backup Your Database (Recommended)
 
-**Important:** Before upgrading, create a backup of your database to prevent data loss in case of issues.
+**Important:** Before upgrading, create a backup of your database to prevent data loss in case of issues. It is also the only way back to the previous version.
 
 Chap stores the observations of a dataset as files in the `datasets` volume, and the database holds the rows that point at them. A backup is the database dump and the `datasets` volume taken together: stop the API and the worker first, so that no dataset is added between the two.
 
@@ -28,7 +28,11 @@ docker compose run --rm --no-deps -T --entrypoint tar worker -C /data -cf - data
 ```
 
 !!! note "Datasets stored as files"
-    From this version, Chap stores every new dataset as Parquet files in a new `datasets` volume, which `compose.yml` mounts at `/data/datasets` in the API and the worker. The API refuses to start if it cannot write there, or if none of the stored datasets has its folder there, which means the volume or `CHAP_DATA` is not the one they were written to. A dataset whose folder alone is missing is logged as an error at startup. Datasets imported before the upgrade stay in the database and are read from there.
+    From this version, Chap stores every dataset as Parquet files in a new `datasets` volume, which `compose.yml` mounts at `/data/datasets` in the API and the worker.
+
+    The first time the new version starts, the API moves every dataset stored in the database over to files, one at a time, and deletes its rows from the database. Each dataset keeps its id, so backtests and predictions keep pointing at it. The API logs its progress, and answers requests only once every dataset has moved; the worker waits for it. A large database can take several minutes. If a dataset cannot be moved, the API stops and logs which one and why; starting it again carries on from there. Going back to the previous version afterwards means restoring the backup from step 1, so take it before upgrading.
+
+    The API refuses to start if it cannot write to the `datasets` volume, or if none of the stored datasets has its folder there, which means the volume or `CHAP_DATA` is not the one they were written to. A dataset whose folder alone is missing is logged as an error at startup.
 
 !!! note "The API now runs as user 1002"
     The API image now runs as uid and gid 1002, the same user as the worker, so both can write the volumes they share. The standard Compose files need no change. If you mount a writable host folder or volume into the API yourself, give it to the new user before you start the new version, for example `sudo chown -R 1002:1002 <folder>`.

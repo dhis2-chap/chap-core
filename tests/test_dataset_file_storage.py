@@ -66,25 +66,25 @@ def _comparable(value):
     return json.loads(json.dumps(value, default=encode, allow_nan=True).replace("NaN", "null"))
 
 
-def test_files_read_the_same_as_rows(engine, health_population_data, move_to_rows):
+def test_a_dataset_moved_from_rows_reads_the_same_as_one_saved_as_files(
+    engine, health_population_data, moved_from_rows
+):
     files_id = _save(engine, health_population_data, "files")
     with Session(engine) as session:
-        rows_id = move_to_rows(session, _save(engine, health_population_data, "rows"))
+        moved_id = moved_from_rows(session, _save(engine, health_population_data, "moved"))
         manager = DataSetManager(session)
-        from_rows, from_files = _reads(manager, rows_id), _reads(manager, files_id)
-    for name in from_rows:
-        assert _comparable(from_files[name]) == _comparable(from_rows[name]), name
+        moved, from_files = _reads(manager, moved_id), _reads(manager, files_id)
+    for name in moved:
+        assert _comparable(from_files[name]) == _comparable(moved[name]), name
 
 
-@pytest.mark.parametrize("as_rows", [False, True])
+@pytest.mark.parametrize("moved", [False, True])
 @pytest.mark.parametrize("feature_names", [[], ["not_a_feature"]])
-def test_no_known_feature_asked_for_is_an_error_in_both_storages(
-    engine, health_population_data, move_to_rows, as_rows, feature_names
-):
+def test_no_known_feature_asked_for_is_an_error(engine, health_population_data, moved_from_rows, moved, feature_names):
     dataset_id = _save(engine, health_population_data, "dataset")
     with Session(engine) as session:
-        if as_rows:
-            move_to_rows(session, dataset_id)
+        if moved:
+            moved_from_rows(session, dataset_id)
         with pytest.raises(ValueError, match="No observations"):
             DataSetManager(session).to_dataset(dataset_id, feature_names=feature_names)
 
@@ -204,9 +204,11 @@ def test_a_storage_path_outside_the_datasets_folder_is_refused(dataset_file_stor
         "/v1/analytics/actual-cases/{id}?isDatasetId=true&orgUnits=adm0",
     ],
 )
-def test_dataset_endpoints_answer_the_same_for_files(file_engine, health_population_data, move_to_rows, path):
+def test_dataset_endpoints_answer_the_same_for_a_moved_dataset(
+    file_engine, health_population_data, moved_from_rows, path
+):
     with Session(file_engine) as session:
-        rows_id = move_to_rows(session, _save(file_engine, health_population_data, "same"))
+        moved_id = moved_from_rows(session, _save(file_engine, health_population_data, "same"))
     files_id = _save(file_engine, health_population_data, "same")
 
     def get_test_session():
@@ -216,20 +218,20 @@ def test_dataset_endpoints_answer_the_same_for_files(file_engine, health_populat
     app.dependency_overrides[get_session] = get_test_session
     try:
         client = TestClient(app)
-        from_rows = client.get(path.format(id=rows_id))
+        moved = client.get(path.format(id=moved_id))
         from_files = client.get(path.format(id=files_id))
     finally:
         app.dependency_overrides.clear()
-    assert from_rows.status_code == from_files.status_code == 200
+    assert moved.status_code == from_files.status_code == 200
     if path.endswith("/csv"):
-        assert from_files.text == from_rows.text
+        assert from_files.text == moved.text
         return
-    body_rows, body_files = from_rows.json(), from_files.json()
-    if isinstance(body_rows, dict):
+    body_moved, body_files = moved.json(), from_files.json()
+    if isinstance(body_moved, dict):
         for key in ("id", "created"):
-            body_rows.pop(key, None)
+            body_moved.pop(key, None)
             body_files.pop(key, None)
-    assert body_files == body_rows
+    assert body_files == body_moved
 
 
 def test_the_write_check_creates_the_datasets_folder_and_leaves_it_empty(dataset_file_storage):

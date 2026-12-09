@@ -23,6 +23,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+import pandas as pd
 import pyarrow.parquet as pq
 
 from chap_core.api_types import FeatureCollectionModel
@@ -30,7 +31,8 @@ from chap_core.file_io.dataset_files import (
     SPEC_VERSION,
     DatasetFileMetadata,
     DatasetInfo,
-    write_dataset_files,
+    observations_frame,
+    write_frame_files,
 )
 from chap_core.settings import get_settings
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet as _DataSet
@@ -111,7 +113,14 @@ def _sha256(path: Path) -> str:
 
 
 def write_dataset_folder(dataset: _DataSet, polygons: FeatureCollectionModel | None, info: DatasetInfo) -> StoredFiles:
-    """Write a dataset's files into a new folder and return what its row records.
+    """Write a dataset's files into a new folder and return what its row records."""
+    return write_frame_folder(observations_frame(dataset), polygons, info)
+
+
+def write_frame_folder(
+    observations: pd.DataFrame, polygons: FeatureCollectionModel | None, info: DatasetInfo
+) -> StoredFiles:
+    """Write a new dataset folder from wide observations and return what its row records.
 
     The files are written under a temporary name and the folder renamed once they are complete.
     """
@@ -120,7 +129,7 @@ def write_dataset_folder(dataset: _DataSet, polygons: FeatureCollectionModel | N
     key = uuid.uuid4().hex
     temporary = root / f"{TEMPORARY_PREFIX}{key}"
     try:
-        paths = write_dataset_files(dataset, temporary, DatasetFileMetadata(dataset=info), polygons=polygons)
+        paths = write_frame_files(observations, temporary, DatasetFileMetadata(dataset=info), polygons=polygons)
         files = {path.name: {"sha256": _sha256(path), "rows": pq.ParquetFile(path).metadata.num_rows} for path in paths}
         manifest = {
             "spec_version": SPEC_VERSION,

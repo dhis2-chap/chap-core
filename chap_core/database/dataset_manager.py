@@ -11,8 +11,7 @@ import logging
 from pathlib import Path
 from typing import cast
 
-import pandas as pd
-from sqlalchemy import delete, func, or_
+from sqlalchemy import delete
 from sqlmodel import col, select
 
 from chap_core.api_types import FeatureCollectionModel
@@ -43,37 +42,6 @@ from .tables import Backtest, Prediction
 logger = logging.getLogger(__name__)
 
 
-def _filtered_observation_query(
-    dataset_id: int,
-    *,
-    periods: list[str] | None = None,
-    period_range: tuple[str, str] | None = None,
-    org_units: list[str] | None = None,
-    feature_names: list[str] | None = None,
-):
-    """Build a ``select(Observation)`` query for one dataset with optional filters."""
-    expr = select(Observation).where(Observation.dataset_id == dataset_id)
-    if periods is not None:
-        expr = expr.where(Observation.period.in_(periods))  # type: ignore[attr-defined]
-    if period_range is not None:
-        start, end = period_range
-        expr = expr.where(Observation.period >= start).where(Observation.period <= end)
-    if org_units is not None:
-        expr = expr.where(Observation.org_unit.in_(org_units))  # type: ignore[attr-defined]
-    if feature_names is not None:
-        expr = expr.where(Observation.feature_name.in_(feature_names))  # type: ignore[union-attr]
-    return expr
-
-
-def _within_periods(expr, start_period: str | None, end_period: str | None):
-    """Restrict an observation query to an inclusive range of stored period ids."""
-    if start_period is not None:
-        expr = expr.where(Observation.period >= start_period)
-    if end_period is not None:
-        expr = expr.where(Observation.period <= end_period)
-    return expr
-
-
 def period_type_of(period: TimePeriod) -> str:
     """Stored `DataSet.period_type` for a dataset whose periods are like ``period``."""
     if isinstance(period, Month):
@@ -81,6 +49,15 @@ def period_type_of(period: TimePeriod) -> str:
     if isinstance(period, Week):
         return "week"
     raise ValueError(f"Unsupported period type: {type(period).__name__}")
+
+
+def _stored_path(dataset_id: int, storage_path: str | None) -> str:
+    """A dataset's ``storage_path``; every dataset has one once Chap has started."""
+    if not storage_path:
+        raise RuntimeError(
+            f"Dataset {dataset_id} is still stored as observation rows; Chap moves it to files at startup"
+        )
+    return storage_path
 
 
 class DataSetInUseError(Exception):
@@ -185,9 +162,11 @@ class DataSetManager(DbManager[DataSet]):
         return dataset.id
 
     def _observations_file(self, dataset_id: int) -> Path | None:
-        """The observations file of a dataset stored as files, or ``None`` for one stored as rows or unknown."""
-        storage_path = self.session.exec(select(DataSet.storage_path).where(DataSet.id == dataset_id)).first()
-        return dataset_store.observations_file(storage_path) if storage_path else None
+        """The observations file of a dataset, or ``None`` for an unknown dataset."""
+        found = self.session.exec(select(DataSet.id, DataSet.storage_path).where(DataSet.id == dataset_id)).first()
+        if found is None:
+            return None
+        return dataset_store.observations_file(_stored_path(dataset_id, found[1]))
 
     def observations(
         self,
@@ -198,52 +177,27 @@ class DataSetManager(DbManager[DataSet]):
         org_units: list[str] | None = None,
         feature_names: list[str] | None = None,
     ) -> list[ObservationBase]:
-        """Read raw observations for a dataset, optionally filtered, in the order they were stored.
+        """Read raw observations for a dataset, optionally filtered, by location, then feature, then period.
 
         Unlike :meth:`to_dataset` this does not build a ``_DataSet`` domain object,
         so the selected periods do not need to be consecutive (an explicit, possibly
         non-contiguous ``periods`` list is allowed). Returns an empty list if the
         dataset does not exist or nothing matches the filters.
-
-        Reads through the session's connection, so pending ORM changes are not
-        autoflushed first, as in :meth:`feature_values`.
         """
-        if path := self._observations_file(dataset_id):
-            return dataset_file_reader.observations(
-                path, periods=periods, period_range=period_range, org_units=org_units, feature_names=feature_names
-            )
-        expr = _filtered_observation_query(
-            dataset_id,
-            periods=periods,
-            period_range=period_range,
-            org_units=org_units,
-            feature_names=feature_names,
+        path = self._observations_file(dataset_id)
+        if path is None:
+            return []
+        return dataset_file_reader.observations(
+            path, periods=periods, period_range=period_range, org_units=org_units, feature_names=feature_names
         )
-        columns = (Observation.period, Observation.org_unit, Observation.value, Observation.feature_name)
-        expr = expr.with_only_columns(*columns).order_by(col(Observation.id))  # type: ignore[arg-type]
-        # Plain columns, not ORM rows: facility-scale datasets have millions of observations (CLIM-1837).
-        # The values come from the database as stored, so they are not validated again.
-        return [
-            ObservationBase.model_construct(period=period, org_unit=org_unit, value=value, feature_name=feature_name)
-            for period, org_unit, value, feature_name in self.session.connection().execute(expr)
-        ]
 
     def missing_value_counts(self, dataset_id: int) -> dict[str, int]:
-        """Count the missing (``None`` or NaN) values of each feature, computed in the database.
+        """Count the missing (``None`` or NaN) values of each feature.
 
         Features without a missing value are left out.
         """
-        if path := self._observations_file(dataset_id):
-            return dataset_file_reader.missing_value_counts(path)
-        expr = (
-            select(Observation.feature_name, func.count())
-            .where(
-                Observation.dataset_id == dataset_id,
-                or_(col(Observation.value).is_(None), col(Observation.value) == float("nan")),
-            )
-            .group_by(Observation.feature_name)
-        )
-        return {name: count for name, count in self.session.exec(expr).all() if name is not None}
+        path = self._observations_file(dataset_id)
+        return dataset_file_reader.missing_value_counts(path) if path else {}
 
     def feature_values(
         self,
@@ -254,39 +208,17 @@ class DataSetManager(DbManager[DataSet]):
         start_period: str | None = None,
         end_period: str | None = None,
     ) -> list[tuple[str, str, float | None]]:
-        """Read ``(period, org_unit, value)`` rows of one feature as plain tuples, without building ORM objects.
+        """Read ``(period, org_unit, value)`` rows of one feature as plain tuples, in location and period order.
 
         ``start_period`` and ``end_period`` are inclusive period ids in the stored form (``2023W01``,
         ``202301``). Ids of one period type sort as strings, so the range is a string compare.
         """
-        if path := self._observations_file(dataset_id):
-            return dataset_file_reader.feature_values(
-                path, feature_name, org_units=org_units, start_period=start_period, end_period=end_period
-            )
-        expr = (
-            select(Observation.period, Observation.org_unit, Observation.value)
-            .where(Observation.dataset_id == dataset_id)
-            .where(Observation.feature_name == feature_name)
-            .order_by(col(Observation.id))
+        path = self._observations_file(dataset_id)
+        if path is None:
+            return []
+        return dataset_file_reader.feature_values(
+            path, feature_name, org_units=org_units, start_period=start_period, end_period=end_period
         )
-        if org_units is not None:
-            expr = expr.where(col(Observation.org_unit).in_(org_units))
-        expr = _within_periods(expr, start_period, end_period)
-        connection = self.session.connection()
-        if connection.dialect.name == "postgresql":
-            # Facility-scale reads are hundreds of thousands of rows, and SQLAlchemy builds a Row
-            # object for each one. A plain DBAPI cursor returns tuples directly (CLIM-1876).
-            compiled = expr.compile(dialect=connection.dialect, compile_kwargs={"render_postcompile": True})
-            dbapi_connection = connection.connection.dbapi_connection
-            assert dbapi_connection is not None
-            cursor = dbapi_connection.cursor()
-            try:
-                cursor.execute(str(compiled), compiled.params)
-                return cast("list[tuple[str, str, float | None]]", cursor.fetchall())
-            finally:
-                cursor.close()
-        rows = connection.execute(expr)
-        return [(period, org_unit, value) for period, org_unit, value in rows]
 
     def summed_feature_values(
         self,
@@ -296,32 +228,23 @@ class DataSetManager(DbManager[DataSet]):
         start_period: str | None = None,
         end_period: str | None = None,
     ) -> list[tuple[str, float]]:
-        """Sum one feature over all org units per period in the database.
+        """Sum one feature over all org units per period.
 
         Missing and NaN values count as 0, so a period where every value is missing sums to 0.
-        Periods come in the order they were stored. The optional inclusive period range is
+        Periods come in the order they first appear in the file. The optional inclusive period range is
         applied before summing, as in :meth:`feature_values`.
         """
-        if path := self._observations_file(dataset_id):
-            return dataset_file_reader.summed_feature_values(
-                path, feature_name, start_period=start_period, end_period=end_period
-            )
-        value = func.nullif(Observation.value, float("nan"))
-        expr = (
-            select(Observation.period, func.coalesce(func.sum(value), 0.0))
-            .where(Observation.dataset_id == dataset_id)
-            .where(Observation.feature_name == feature_name)
+        path = self._observations_file(dataset_id)
+        if path is None:
+            return []
+        return dataset_file_reader.summed_feature_values(
+            path, feature_name, start_period=start_period, end_period=end_period
         )
-        expr = _within_periods(expr, start_period, end_period)
-        expr = expr.group_by(Observation.period).order_by(func.min(Observation.id))
-        return [(period, float(total)) for period, total in self.session.exec(expr).all()]
 
     def any_period(self, dataset_id: int) -> str | None:
         """One stored period id of the dataset, or None if it has no observations."""
-        if path := self._observations_file(dataset_id):
-            return dataset_file_reader.any_period(path)
-        expr = select(Observation.period).where(Observation.dataset_id == dataset_id).limit(1)
-        return self.session.exec(expr).first()
+        path = self._observations_file(dataset_id)
+        return dataset_file_reader.any_period(path) if path else None
 
     def to_dataset(
         self,
@@ -350,35 +273,17 @@ class DataSetManager(DbManager[DataSet]):
                 requested = set(feature_names)
                 field_names = [name for name in field_names if name in requested]
             dataclass = create_tsdataclass(field_names)
-        if dataset.storage_path:
-            wide = dataset_file_reader.read_wide(
-                dataset_store.observations_file(dataset.storage_path),
-                period_range=period_range,
-                org_units=org_units,
-                feature_names=feature_names,
-            )
-            # The key columns come back without any feature asked for, where the SQL read finds no rows.
-            no_features = feature_names is not None and not set(feature_names) & set(wide.columns)
-            if wide.empty or no_features:
-                raise ValueError(f"No observations found for dataset {dataset_id} matching the given filters")
-            return self._with_polygons(_DataSet.from_pandas(wide, dataclass), dataset)
-        expr = _filtered_observation_query(
-            dataset_id,
+        wide = dataset_file_reader.read_wide(
+            dataset_store.observations_file(_stored_path(dataset_id, dataset.storage_path)),
             period_range=period_range,
             org_units=org_units,
             feature_names=feature_names,
         )
-        # Plain columns into a DataFrame: one ORM object per observation costs minutes and GBs at facility scale.
-        columns = (Observation.org_unit, Observation.period, Observation.feature_name, Observation.value)
-        # The session's connection: same transaction, without the ORM's per-row result processing.
-        rows = self.session.connection().execute(expr.with_only_columns(*columns)).all()  # type: ignore[arg-type]
-        if not rows:
+        # The key columns come back even when no feature asked for is in the file.
+        no_features = feature_names is not None and not set(feature_names) & set(wide.columns)
+        if wide.empty or no_features:
             raise ValueError(f"No observations found for dataset {dataset_id} matching the given filters")
-        frame = pd.DataFrame.from_records(
-            cast("list[tuple]", rows), columns=["location", "time_period", "feature_name", "value"]
-        )
-        wide = frame.pivot(index=["location", "time_period"], columns="feature_name", values="value")
-        return self._with_polygons(_DataSet.from_pandas(wide.astype(float).reset_index(), dataclass), dataset)
+        return self._with_polygons(_DataSet.from_pandas(wide, dataclass), dataset)
 
     @staticmethod
     def _with_polygons(new_dataset: _DataSet, dataset: DataSet) -> _DataSet:

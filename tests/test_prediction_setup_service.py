@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 from sqlmodel import Session, select
 
+from chap_core.database.dataset_move import move_all
 from chap_core.database.dataset_tables import DataSet, Observation
 from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelTemplateDB
 from chap_core.database.tables import (
@@ -57,6 +58,8 @@ def _make_parents(session: Session) -> tuple[int, int, int]:
     session.add(backtest)
     session.commit()
     assert backtest.id is not None
+    # As at startup: every dataset is stored as files, also one without observations.
+    move_all(session)
     return backtest.id, model.id, dataset.id
 
 
@@ -392,6 +395,7 @@ def test_session_wrapper_add_predictions_upserts_setup_observations(engine):
             )
             session.add(dataset)
             session.commit()
+            move_all(session)
             dataset_ids.append(dataset.id)
 
     class _Forecast:
@@ -436,6 +440,7 @@ def test_session_wrapper_add_predictions_keeps_prediction_when_concurrent_run_in
         )
         session.add(dataset)
         session.commit()
+        move_all(session)
         dataset_id = dataset.id
 
     class _Forecast:
@@ -498,6 +503,7 @@ def test_session_wrapper_add_predictions_records_the_dataset_target_column(engin
         )
         session.add(dataset)
         session.commit()
+        move_all(session)
         dataset_id = dataset.id
 
     class _Forecast:
