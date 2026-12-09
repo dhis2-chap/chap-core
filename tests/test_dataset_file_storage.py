@@ -153,6 +153,18 @@ def test_deleting_a_dataset_removes_its_folder(engine, health_population_data, d
     assert not folder.exists()
 
 
+def test_a_dataset_with_a_bad_storage_path_is_still_deleted(engine, health_population_data, caplog):
+    dataset_id = _save(engine, health_population_data, "files")
+    with Session(engine) as session:
+        dataset = session.get(DataSet, dataset_id)
+        assert dataset is not None
+        dataset.storage_path = "../outside"
+        session.commit()
+        DataSetManager(session).delete_by_id(dataset_id)
+        assert session.get(DataSet, dataset_id) is None
+    assert "its storage path '../outside' is not one Chap removes" in caplog.text
+
+
 def test_orphan_folders_are_reported_once_old_and_never_removed(engine, health_population_data, dataset_file_storage):
     kept_id = _save(engine, health_population_data, "kept")
     datasets = dataset_file_storage / "datasets"

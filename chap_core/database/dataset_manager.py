@@ -328,7 +328,13 @@ class DataSetManager(DbManager[DataSet]):
         # After the row is gone, so a dataset never points at removed files. A folder that cannot be
         # removed here is reported by orphan_dataset_folders at the next startup.
         if storage_path:
-            dataset_store.remove_dataset_folder(storage_path)
+            try:
+                dataset_store.remove_dataset_folder(storage_path)
+            except ValueError:
+                # The delete has committed; a path outside the datasets folder is only logged.
+                logger.exception(
+                    "Dataset %d was deleted, but its storage path %r is not one Chap removes", item_id, storage_path
+                )
 
     def stored_paths(self) -> list[str]:
         """The ``storage_path`` of every dataset stored as files."""
