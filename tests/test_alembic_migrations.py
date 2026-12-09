@@ -851,6 +851,8 @@ def test_upgrading_moves_datasets_stored_as_rows_to_files(engine):
     with engine.connect() as conn:
         storage_path = conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one()
         assert conn.execute(sa.text("SELECT count(*) FROM observation")).scalar_one() == 0
+        # Truncated, not only deleted: the database gives the rows' space back at the upgrade.
+        assert conn.execute(sa.text("SELECT pg_relation_size('observation')")).scalar_one() == 0
     assert dataset_id == 41
     assert pq.read_table(dataset_store.observations_file(storage_path)).to_pylist() == [
         {"location": "A", "time_period": "202401", "disease_cases": 1.0},

@@ -12,8 +12,9 @@ feature, which no read can show, is dropped; both are logged.
 Every dataset's folder is written and checked before the database is changed. If any dataset
 fails, every reason is logged, the folders are removed and the database is left as it was, so
 starting again retries them all. The rows are then pointed at their folders and the observation
-rows deleted in the migration's transaction.
-There is no downgrade: going back to an older version means restoring a backup.
+rows deleted in the migration's transaction. On Postgres, the table is then truncated once empty,
+so the database gives back the rows' space, indexes included, at the upgrade rather than at the
+next vacuum. There is no downgrade: going back to an older version means restoring a backup.
 
 This revision writes file format version 1 with its own copy of the writer, into
 `<CHAP_DATA>/datasets` on disk, and reads the tables through plain SQL, so later changes to Chap's
@@ -141,12 +142,27 @@ def move_all(connection: sa.Connection) -> int:
                 .values(storage_path=f"{DATASETS_FOLDER}/{folder.name}", sha256=sha256, spec_version=SPEC_VERSION)
             )
             connection.execute(sa.delete(observation_table).where(observation_table.c.dataset_id == dataset_id))
+        _give_back_space(connection)
     except BaseException:
         for folder, _ in written.values():
             shutil.rmtree(folder, ignore_errors=True)
         raise
     logger.info("Moved %d dataset(s) to files", len(ids))
     return len(ids)
+
+
+def _give_back_space(connection: sa.Connection) -> None:
+    """Truncate the observation table once it holds no rows, so the database shrinks at the upgrade.
+
+    Deleted rows keep their space until a vacuum, and the table's indexes keep theirs until the
+    table is dropped. TRUNCATE gives all of it back, and rolls back with the migration on Postgres.
+    """
+    if connection.dialect.name != "postgresql":
+        return
+    if connection.execute(sa.select(observation_table.c.id).limit(1)).first() is not None:
+        return
+    connection.execute(sa.text("TRUNCATE TABLE observation"))
+    logger.info("Truncated the empty observation table to give its space back")
 
 
 def _write_dataset(connection: sa.Connection, dataset_id: int, root: Path) -> tuple[Path, str]:
