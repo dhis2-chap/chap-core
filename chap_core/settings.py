@@ -12,7 +12,7 @@ it. Without ``CHAP_CONFIG`` no file is read.
 import json
 import os
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 import yaml
 from dotenv import find_dotenv, load_dotenv
@@ -82,8 +82,6 @@ class ChapSettings(BaseSettings):
     # The data directory: root folder for what Chap stores on disk, such as dataset files in
     # <data>/datasets/. Named `data` so the variable is CHAP_DATA and the config file key `data`.
     data: Path = Path("data/")
-    # Where new datasets are stored: observation rows in the database, or Parquet files under `data`.
-    dataset_storage: Literal["database", "file"] = "database"
     root_path: str = ""
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: list(DEFAULT_CORS_ORIGINS))
     api_token: SecretStr | None = None

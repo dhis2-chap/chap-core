@@ -29,8 +29,6 @@ services:
       CHAP_LOGS_DIR: /data/logs
       CHAP_RUNS_DIR: /data/runs
       CHAP_DATA: /data
-      # database unless set in the shell or .env; the API and the worker must agree
-      CHAP_DATASET_STORAGE: ${CHAP_DATASET_STORAGE:-database}
       CHAP_ROOT_PATH: ${CHAP_ROOT_PATH:-}
       CHAP_API_TOKEN: ${CHAP_API_TOKEN:-}
       # Gates chapkit service registration. Unset leaves the service registry open.
@@ -96,8 +94,6 @@ services:
       CHAP_LOGS_DIR: /data/logs
       CHAP_RUNS_DIR: /data/runs
       CHAP_DATA: /data
-      # database unless set in the shell or .env; the API and the worker must agree
-      CHAP_DATASET_STORAGE: ${CHAP_DATASET_STORAGE:-database}
       PYTENSOR_FLAGS: "base_compiledir=/data/pytensor"
     networks:
       - default

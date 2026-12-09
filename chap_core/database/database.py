@@ -24,6 +24,7 @@ from ..models import ModelTemplate
 from ..models.configured_model import ConfiguredModel
 from ..models.external_chapkit_model import ExternalChapkitModelTemplate
 from ..services.model_marketplace import RESERVED_CONFIG_KEYS
+from . import dataset_store
 from .dataset_manager import DataSetManager
 from .dataset_tables import DataSet
 from .model_spec_tables import ModelSpecRead
@@ -943,6 +944,7 @@ def create_db_and_tables():
             from .model_template_seed import seed_configured_models_from_config_dir
 
             seed_configured_models_from_config_dir(session.session)
+            dataset_store.check_writable()
             _report_orphan_dataset_folders(DataSetManager(session.session))
             # seed_example_datasets(session)
     else:

@@ -14,7 +14,7 @@ Follow these steps if you already have Chap Core installed and want to update to
 
 **Important:** Before upgrading, create a backup of your database to prevent data loss in case of issues.
 
-With file storage on (see the note below), Chap stores the observations of a dataset as files in the `datasets` volume, and the database holds the rows that point at them. A backup is then the database dump and the `datasets` volume taken together: stop the API and the worker first, so that no dataset is added between the two.
+Chap stores the observations of a dataset as files in the `datasets` volume, and the database holds the rows that point at them. A backup is the database dump and the `datasets` volume taken together: stop the API and the worker first, so that no dataset is added between the two.
 
 ```console
 # Stop the services that write datasets
@@ -23,12 +23,12 @@ docker compose stop chap worker
 # Create a backup of the PostgreSQL database
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup_$(date +%Y%m%d_%H%M%S).sql
 
-# Create a backup of the dataset files
+# Create a backup of the dataset files (skip this before upgrading from a version without the datasets volume)
 docker compose run --rm --no-deps -T --entrypoint tar worker -C /data -cf - datasets > datasets_$(date +%Y%m%d_%H%M%S).tar
 ```
 
 !!! note "Datasets stored as files"
-    From this version, `compose.yml` mounts a new `datasets` volume at `/data/datasets` in the API and the worker. Datasets are still stored in the database by default. To write new datasets there as Parquet files instead, add `CHAP_DATASET_STORAGE=file` to the `.env` file next to `compose.yml` and restart the API and the worker with `docker compose up -d`. Datasets imported before that stay in the database and are read from there. File storage needs the Chap images from this version or later.
+    From this version, Chap stores every new dataset as Parquet files in a new `datasets` volume, which `compose.yml` mounts at `/data/datasets` in the API and the worker. The API refuses to start if it cannot write there. Datasets imported before the upgrade stay in the database and are read from there.
 
 !!! note "The API now runs as user 1002"
     The API image now runs as uid and gid 1002, the same user as the worker, so both can write the volumes they share. The standard Compose files need no change. If you mount a writable host folder or volume into the API yourself, give it to the new user before you start the new version, for example `sudo chown -R 1002:1002 <folder>`.

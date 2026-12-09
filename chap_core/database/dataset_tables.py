@@ -251,11 +251,11 @@ class DataSet(DataSetBase, table=True):
     """Persisted dataset row with its child observations."""
 
     created_by: str | None = Field(default=None, description=CREATED_BY_DESCRIPTION)
-    storage_uri: str | None = Field(
+    storage_path: str | None = Field(
         default=None,
         description=(
-            "Where the dataset's files are: `file:` and the folder relative to the data directory. "
-            "Empty for a dataset stored as observation rows."
+            "The dataset's folder relative to the store root, such as `datasets/<key>`. "
+            "Empty for a dataset still stored as observation rows."
         ),
     )
     sha256: str | None = Field(default=None, description="SHA-256 of the stored observations file.")

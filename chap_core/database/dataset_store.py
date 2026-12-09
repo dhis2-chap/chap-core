@@ -5,8 +5,9 @@ A folder holds ``observations.parquet`` and ``locations.parquet`` in the format 
 database: format version, the hash and row count of each file, the dataset's name and when it
 was written.
 
-The dataset row points at its folder with ``storage_uri``: ``file:`` and the folder relative to
-the data directory, never an absolute path, so the store moves with the ``CHAP_DATA`` setting.
+The dataset row points at its folder with ``storage_path``, the folder relative to the store root
+(``datasets/<key>``), with no scheme and never an absolute path. The store decides what the root is:
+the data directory here, so the store moves with the ``CHAP_DATA`` setting, and later an S3 bucket.
 A folder is written under a temporary name and renamed when complete, and the row is committed
 after that, so a dataset never points at a half-written folder.
 """
@@ -37,7 +38,6 @@ from chap_core.spatio_temporal_data.temporal_dataclass import DataSet as _DataSe
 logger = logging.getLogger(__name__)
 
 DATASETS_FOLDER = "datasets"
-URI_SCHEME = "file:"
 OBSERVATIONS_FILE = "observations.parquet"
 LOCATIONS_FILE = "locations.parquet"
 MANIFEST_FILE = "manifest.json"
@@ -51,13 +51,13 @@ ORPHAN_AGE_SECONDS = 60 * 60
 class StoredFiles:
     """Where a written dataset folder is, as recorded on the dataset row."""
 
-    storage_uri: str
+    storage_path: str
     sha256: str
     spec_version: str
 
 
 def data_dir() -> Path:
-    """The data directory every ``storage_uri`` is relative to."""
+    """The data directory every ``storage_path`` is relative to."""
     return get_settings().data
 
 
@@ -66,23 +66,40 @@ def datasets_dir() -> Path:
     return data_dir() / DATASETS_FOLDER
 
 
-def folder_of(storage_uri: str) -> Path:
-    """The dataset folder a ``storage_uri`` points at.
+def check_writable() -> None:
+    """Fail unless a dataset folder can be written, so Chap stops at startup rather than on the first import.
 
     Raises:
-        ValueError: the URI is not a ``file:`` URI of a folder in the datasets folder.
+        OSError: the datasets folder cannot be created, or a file cannot be written in it.
     """
-    if not storage_uri.startswith(URI_SCHEME):
-        raise ValueError(f"Unsupported dataset storage URI {storage_uri!r}")
-    folder = (data_dir() / storage_uri.removeprefix(URI_SCHEME)).resolve()
+    root = datasets_dir()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = root / f"{TEMPORARY_PREFIX}write-check-{uuid.uuid4().hex}"
+        probe.write_bytes(b"")
+        probe.unlink()
+    except OSError as error:
+        raise OSError(f"Chap stores datasets in {root}, which it cannot write to: {error}") from error
+
+
+def folder_of(storage_path: str) -> Path:
+    """The dataset folder a ``storage_path`` points at.
+
+    Raises:
+        ValueError: the path is not relative, or not a folder directly in the datasets folder.
+    """
+    relative = Path(storage_path)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"Dataset storage path {storage_path!r} is not a relative path")
+    folder = (data_dir() / relative).resolve()
     if folder.parent != datasets_dir().resolve():
-        raise ValueError(f"Dataset storage URI {storage_uri!r} is outside the datasets folder")
+        raise ValueError(f"Dataset storage path {storage_path!r} is outside the datasets folder")
     return folder
 
 
-def observations_file(storage_uri: str) -> Path:
+def observations_file(storage_path: str) -> Path:
     """The observations file of a stored dataset."""
-    return folder_of(storage_uri) / OBSERVATIONS_FILE
+    return folder_of(storage_path) / OBSERVATIONS_FILE
 
 
 def _sha256(path: Path) -> str:
@@ -118,36 +135,36 @@ def write_dataset_folder(dataset: _DataSet, polygons: FeatureCollectionModel | N
         shutil.rmtree(temporary, ignore_errors=True)
         raise
     return StoredFiles(
-        storage_uri=f"{URI_SCHEME}{DATASETS_FOLDER}/{key}",
+        storage_path=f"{DATASETS_FOLDER}/{key}",
         sha256=files[OBSERVATIONS_FILE]["sha256"],
         spec_version=SPEC_VERSION,
     )
 
 
-def remove_dataset_folder(storage_uri: str) -> None:
+def remove_dataset_folder(storage_path: str) -> None:
     """Remove a stored dataset's folder. A folder that is already gone is not an error."""
-    shutil.rmtree(folder_of(storage_uri), ignore_errors=True)
+    shutil.rmtree(folder_of(storage_path), ignore_errors=True)
 
 
-def orphan_folders(storage_uris: Iterable[str], min_age_seconds: float = ORPHAN_AGE_SECONDS) -> list[Path]:
+def orphan_folders(storage_paths: Iterable[str], min_age_seconds: float = ORPHAN_AGE_SECONDS) -> list[Path]:
     """Folders in the datasets folder that no dataset row points at, oldest first. Nothing is removed.
 
     Such a folder can be left by a process that stopped between writing its files and committing
     its row, or by a delete that could not remove the files. It can also mean the database is not
     the one these files belong to (a wrong database URL, a restored backup), so these folders are
     never removed automatically. Folders younger than ``min_age_seconds`` are left out, so an
-    import that is about to commit its row is not reported. A row whose ``storage_uri`` is not a
+    import that is about to commit its row is not reported. A row whose ``storage_path`` is not a
     folder in the datasets folder is logged and skipped, so a bad row does not stop the report.
     """
     root = datasets_dir()
     if not root.is_dir():
         return []
     claimed = set()
-    for uri in storage_uris:
+    for storage_path in storage_paths:
         try:
-            claimed.add(folder_of(uri).name)
+            claimed.add(folder_of(storage_path).name)
         except ValueError:
-            logger.warning("A dataset row has storage URI %r, which is not a folder in %s", uri, root)
+            logger.warning("A dataset row has storage path %r, which is not a folder in %s", storage_path, root)
     cutoff = time.time() - min_age_seconds
     unclaimed = [
         folder

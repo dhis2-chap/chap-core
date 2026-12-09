@@ -79,9 +79,9 @@ def test_an_upload_lands_in_its_own_folder_as_uploaded(import_worker, clean_engi
     expected = json.loads((SAMPLES / name / "expected.json").read_text())
     with Session(clean_engine) as session:
         dataset = session.get(DataSet, dataset_id)
-        assert dataset is not None and dataset.storage_uri is not None
+        assert dataset is not None and dataset.storage_path is not None
         assert session.exec(select(Observation).where(Observation.dataset_id == dataset_id)).first() is None
-    folder = dataset_file_storage / dataset.storage_uri.removeprefix("file:")
+    folder = dataset_file_storage / dataset.storage_path
     assert folder.parent == dataset_file_storage / "datasets"
     assert sorted(path.name for path in folder.iterdir()) == [
         "locations.parquet",
@@ -126,11 +126,11 @@ ENDPOINTS = [
 
 
 @pytest.mark.parametrize("name", DATASETS)
-def test_the_api_answers_the_same_for_an_upload_stored_as_files_and_as_rows(import_worker, monkeypatch, tmp_path, name):
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", "database")
-    rows_id = _upload(import_worker, name)
-    monkeypatch.setenv("CHAP_DATA", str(tmp_path))
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", "file")
+def test_the_api_answers_the_same_for_an_upload_stored_as_files_and_as_rows(
+    import_worker, clean_engine, move_to_rows, name
+):
+    with Session(clean_engine) as session:
+        rows_id = move_to_rows(session, _upload(import_worker, name))
     files_id = _upload(import_worker, name)
 
     expected = json.loads((SAMPLES / name / "expected.json").read_text())

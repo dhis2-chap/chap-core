@@ -220,13 +220,37 @@ def health_population_data(data_path):
     return DataSet.from_pandas(pd.read_csv(file_name), HealthPopulationData)
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def dataset_file_storage(tmp_path, monkeypatch):
-    """Store new datasets as files, in a data directory of their own. Returns the data directory."""
+    """Every test stores its datasets in a data directory of its own. Returns the data directory."""
     data_dir = tmp_path / "data"
     monkeypatch.setenv("CHAP_DATA", str(data_dir))
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", "file")
     return data_dir
+
+
+@pytest.fixture
+def move_to_rows():
+    """Turn a saved dataset into one stored as observation rows, as datasets were before file storage.
+
+    Its values are written as rows and its folder removed, so tests can read a dataset that has
+    not yet been moved to files.
+    """
+    from chap_core.database import dataset_store
+    from chap_core.database.dataset_manager import DataSetManager
+    from chap_core.database.dataset_tables import DataSet as DataSetRow
+    from chap_core.database.dataset_tables import Observation
+
+    def move(session, dataset_id):
+        observations = DataSetManager(session).observations(dataset_id)
+        dataset = session.get(DataSetRow, dataset_id)
+        storage_path = dataset.storage_path
+        dataset.storage_path = dataset.sha256 = dataset.spec_version = None
+        session.add_all(Observation(dataset_id=dataset_id, **obs.model_dump()) for obs in observations)
+        session.commit()
+        dataset_store.remove_dataset_folder(storage_path)
+        return dataset_id
+
+    return move
 
 
 @pytest.fixture

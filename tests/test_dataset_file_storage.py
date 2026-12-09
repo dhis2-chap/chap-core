@@ -17,21 +17,15 @@ from chap_core.rest_api.app import app
 from chap_core.rest_api.v1.routers.dependencies import get_session
 
 
-@pytest.fixture
-def database_storage(monkeypatch):
-    """Store new datasets as observation rows, whatever the environment says."""
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", "database")
-
-
 def _save(engine, data, name):
     with Session(engine) as session:
         return DataSetManager(session).save_dataset(DataSetCreateInfo(name=name), data, None)
 
 
-def _storage_uri(manager, dataset_id) -> str:
+def _storage_path(manager, dataset_id) -> str:
     dataset = manager.find_by_id(dataset_id)
-    assert dataset is not None and dataset.storage_uri is not None
-    return dataset.storage_uri
+    assert dataset is not None and dataset.storage_path is not None
+    return dataset.storage_path
 
 
 def _reads(manager, dataset_id):
@@ -71,27 +65,25 @@ def _comparable(value):
     return json.loads(json.dumps(value, default=encode, allow_nan=True).replace("NaN", "null"))
 
 
-def test_files_read_the_same_as_rows(engine, health_population_data, database_storage, monkeypatch, tmp_path):
-    rows_id = _save(engine, health_population_data, "rows")
-    monkeypatch.setenv("CHAP_DATA", str(tmp_path))
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", "file")
+def test_files_read_the_same_as_rows(engine, health_population_data, move_to_rows):
     files_id = _save(engine, health_population_data, "files")
     with Session(engine) as session:
+        rows_id = move_to_rows(session, _save(engine, health_population_data, "rows"))
         manager = DataSetManager(session)
         from_rows, from_files = _reads(manager, rows_id), _reads(manager, files_id)
     for name in from_rows:
         assert _comparable(from_files[name]) == _comparable(from_rows[name]), name
 
 
-@pytest.mark.parametrize("storage", ["database", "file"])
+@pytest.mark.parametrize("as_rows", [False, True])
 @pytest.mark.parametrize("feature_names", [[], ["not_a_feature"]])
 def test_no_known_feature_asked_for_is_an_error_in_both_storages(
-    engine, health_population_data, monkeypatch, tmp_path, storage, feature_names
+    engine, health_population_data, move_to_rows, as_rows, feature_names
 ):
-    monkeypatch.setenv("CHAP_DATA", str(tmp_path))
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", storage)
-    dataset_id = _save(engine, health_population_data, storage)
+    dataset_id = _save(engine, health_population_data, "dataset")
     with Session(engine) as session:
+        if as_rows:
+            move_to_rows(session, dataset_id)
         with pytest.raises(ValueError, match="No observations"):
             DataSetManager(session).to_dataset(dataset_id, feature_names=feature_names)
 
@@ -100,11 +92,11 @@ def test_a_dataset_stored_as_files_has_a_folder_and_no_rows(engine, health_popul
     dataset_id = _save(engine, health_population_data, "files")
     with Session(engine) as session:
         dataset = session.get(DataSet, dataset_id)
-        assert dataset is not None and dataset.storage_uri is not None
+        assert dataset is not None and dataset.storage_path is not None
         assert session.exec(select(Observation).where(Observation.dataset_id == dataset_id)).first() is None
-    assert dataset.storage_uri.startswith("file:datasets/")
+    assert dataset.storage_path.startswith("datasets/")
     assert dataset.spec_version == SPEC_VERSION
-    folder = dataset_file_storage / dataset.storage_uri.removeprefix("file:")
+    folder = dataset_file_storage / dataset.storage_path
     assert sorted(path.name for path in folder.iterdir()) == [
         "locations.parquet",
         "manifest.json",
@@ -147,15 +139,15 @@ def test_a_commit_that_fails_after_storing_the_row_keeps_its_folder(
             DataSetManager(session).save_dataset(DataSetCreateInfo(name="files"), health_population_data, None)
     with Session(engine) as session:
         dataset = session.exec(select(DataSet).where(DataSet.name == "files")).one()
-        assert dataset.storage_uri is not None
-        assert dataset_store.folder_of(dataset.storage_uri).is_dir()
+        assert dataset.storage_path is not None
+        assert dataset_store.folder_of(dataset.storage_path).is_dir()
 
 
 def test_deleting_a_dataset_removes_its_folder(engine, health_population_data, dataset_file_storage):
     dataset_id = _save(engine, health_population_data, "files")
     with Session(engine) as session:
         manager = DataSetManager(session)
-        folder = dataset_store.folder_of(_storage_uri(manager, dataset_id))
+        folder = dataset_store.folder_of(_storage_path(manager, dataset_id))
         manager.delete_by_id(dataset_id)
     assert not folder.exists()
 
@@ -170,7 +162,7 @@ def test_orphan_folders_are_reported_once_old_and_never_removed(engine, health_p
     os.utime(old_orphan, (an_hour_ago, an_hour_ago))
     with Session(engine) as session:
         manager = DataSetManager(session)
-        kept = dataset_store.folder_of(_storage_uri(manager, kept_id))
+        kept = dataset_store.folder_of(_storage_path(manager, kept_id))
         os.utime(kept, (an_hour_ago, an_hour_ago))
         assert manager.orphan_dataset_folders() == [old_orphan]
     assert old_orphan.exists()
@@ -178,25 +170,27 @@ def test_orphan_folders_are_reported_once_old_and_never_removed(engine, health_p
     assert new_orphan.exists()
 
 
-def test_a_row_with_a_bad_storage_uri_does_not_stop_the_orphan_report(
+def test_a_row_with_a_bad_storage_path_does_not_stop_the_orphan_report(
     engine, health_population_data, dataset_file_storage
 ):
     bad_id = _save(engine, health_population_data, "bad")
     with Session(engine) as session:
         dataset = session.get(DataSet, bad_id)
         assert dataset is not None
-        folder = dataset_store.folder_of(_storage_uri(DataSetManager(session), bad_id))
-        dataset.storage_uri = "s3://bucket/key"
+        folder = dataset_store.folder_of(_storage_path(DataSetManager(session), bad_id))
+        dataset.storage_path = "s3://bucket/key"
         session.commit()
         an_hour_ago = time.time() - dataset_store.ORPHAN_AGE_SECONDS - 1
         os.utime(folder, (an_hour_ago, an_hour_ago))
         assert DataSetManager(session).orphan_dataset_folders() == [folder]
 
 
-@pytest.mark.parametrize("storage_uri", ["s3://bucket/key", "file:datasets/../secrets", "file:/etc", "file:other/key"])
-def test_a_storage_uri_outside_the_datasets_folder_is_refused(dataset_file_storage, storage_uri):
+@pytest.mark.parametrize(
+    "storage_path", ["datasets/../secrets", "/etc", "other/key", "datasets", "datasets/a/b", "s3://bucket/key"]
+)
+def test_a_storage_path_outside_the_datasets_folder_is_refused(dataset_file_storage, storage_path):
     with pytest.raises(ValueError):
-        dataset_store.folder_of(storage_uri)
+        dataset_store.folder_of(storage_path)
 
 
 @pytest.mark.parametrize(
@@ -209,12 +203,9 @@ def test_a_storage_uri_outside_the_datasets_folder_is_refused(dataset_file_stora
         "/v1/analytics/actual-cases/{id}?isDatasetId=true&orgUnits=adm0",
     ],
 )
-def test_dataset_endpoints_answer_the_same_for_files(
-    file_engine, health_population_data, database_storage, monkeypatch, tmp_path, path
-):
-    rows_id = _save(file_engine, health_population_data, "same")
-    monkeypatch.setenv("CHAP_DATA", str(tmp_path))
-    monkeypatch.setenv("CHAP_DATASET_STORAGE", "file")
+def test_dataset_endpoints_answer_the_same_for_files(file_engine, health_population_data, move_to_rows, path):
+    with Session(file_engine) as session:
+        rows_id = move_to_rows(session, _save(file_engine, health_population_data, "same"))
     files_id = _save(file_engine, health_population_data, "same")
 
     def get_test_session():
@@ -238,3 +229,16 @@ def test_dataset_endpoints_answer_the_same_for_files(
             body_rows.pop(key, None)
             body_files.pop(key, None)
     assert body_files == body_rows
+
+
+def test_the_write_check_creates_the_datasets_folder_and_leaves_it_empty(dataset_file_storage):
+    dataset_store.check_writable()
+    assert list((dataset_file_storage / "datasets").iterdir()) == []
+
+
+def test_the_write_check_fails_when_the_datasets_folder_cannot_be_written(dataset_file_storage, monkeypatch):
+    not_a_folder = dataset_file_storage.parent / "a-file"
+    not_a_folder.write_text("")
+    monkeypatch.setenv("CHAP_DATA", str(not_a_folder))
+    with pytest.raises(OSError, match="cannot write"):
+        dataset_store.check_writable()

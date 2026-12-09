@@ -11,9 +11,8 @@ import logging
 from pathlib import Path
 from typing import cast
 
-import numpy as np
 import pandas as pd
-from sqlalchemy import delete, func, insert, or_
+from sqlalchemy import delete, func, or_
 from sqlmodel import col, select
 
 from chap_core.api_types import FeatureCollectionModel
@@ -26,7 +25,6 @@ from chap_core.database.base_tables import utc_now
 from chap_core.datatypes import FullData, create_tsdataclass
 from chap_core.file_io.dataset_files import DatasetInfo
 from chap_core.geometry import Polygons
-from chap_core.settings import get_settings
 from chap_core.time_period import Month, TimePeriod, Week
 
 from ..spatio_temporal_data.temporal_dataclass import DataSet as _DataSet
@@ -43,8 +41,6 @@ from .manager import DbManager
 from .tables import Backtest, Prediction
 
 logger = logging.getLogger(__name__)
-
-OBSERVATION_INSERT_BATCH_SIZE = 10_000
 
 
 def _filtered_observation_query(
@@ -147,25 +143,13 @@ class DataSetManager(DbManager[DataSet]):
             created_manually=created_manually,
             **dataset_info.model_dump(),
         )
-        if get_settings().dataset_storage == "file":
-            return self._save_as_files(full_info, orig_dataset, polygons)
-        dataset = DataSet(geojson=polygons, **full_info.model_dump())
-        self.session.add(dataset)
-        self.session.flush()
-        assert dataset.id is not None
-        self._bulk_insert_observations(dataset.id, orig_dataset)
-        self.session.commit()
-        assert (
-            self.session.exec(select(Observation).where(Observation.dataset_id == dataset.id).limit(1)).first()
-            is not None
-        )
-        return dataset.id
+        return self._save_as_files(full_info, orig_dataset, polygons)
 
     def _save_as_files(self, full_info: DataSetInfo, orig_dataset: _DataSet, polygons: str | None) -> int:
         """Write the dataset's folder, then commit the row that points at it.
 
-        If the row cannot be committed, the folder is removed again, so no dataset points at
-        missing files and no files are left without a dataset.
+        A failure before the commit removes the folder again. A failed commit keeps it, since the
+        row may have committed before the error; a folder no row points at is reported, never removed.
         """
         stored = dataset_store.write_dataset_folder(
             orig_dataset,
@@ -179,7 +163,7 @@ class DataSetManager(DbManager[DataSet]):
         try:
             dataset = DataSet(
                 geojson=polygons,
-                storage_uri=stored.storage_uri,
+                storage_path=stored.storage_path,
                 sha256=stored.sha256,
                 spec_version=stored.spec_version,
                 **full_info.model_dump(),
@@ -187,7 +171,7 @@ class DataSetManager(DbManager[DataSet]):
             self.session.add(dataset)
         except BaseException:
             self.session.rollback()
-            dataset_store.remove_dataset_folder(stored.storage_uri)
+            dataset_store.remove_dataset_folder(stored.storage_path)
             raise
         try:
             self.session.commit()
@@ -195,45 +179,15 @@ class DataSetManager(DbManager[DataSet]):
             # The row may have committed before the error, so its folder stays. One that no row
             # points at is reported by orphan_dataset_folders, never removed.
             self.session.rollback()
-            logger.warning("Saving a dataset failed at commit; its folder %s is kept", stored.storage_uri)
+            logger.warning("Saving a dataset failed at commit; its folder %s is kept", stored.storage_path)
             raise
         assert dataset.id is not None
         return dataset.id
 
     def _observations_file(self, dataset_id: int) -> Path | None:
         """The observations file of a dataset stored as files, or ``None`` for one stored as rows or unknown."""
-        storage_uri = self.session.exec(select(DataSet.storage_uri).where(DataSet.id == dataset_id)).first()
-        return dataset_store.observations_file(storage_uri) if storage_uri else None
-
-    def _bulk_insert_observations(self, dataset_id: int, orig_dataset: _DataSet) -> None:
-        """Insert one row per (location, period, field) cell with batched bulk inserts.
-
-        Building an ORM ``Observation`` per cell costs gigabytes and minutes for facility-level
-        datasets, so rows go in as plain dicts, ``OBSERVATION_INSERT_BATCH_SIZE`` at a time.
-        """
-        batch: list[dict] = []
-        for location, data in orig_dataset.items():
-            field_names = [
-                field.name for field in dataclasses.fields(data) if field.name not in ["time_period", "location"]
-            ]
-            periods = [period.id for period in data.time_period]
-            for field in field_names:
-                values = np.asarray(getattr(data, field), dtype=float).tolist()
-                for period, value in zip(periods, values, strict=True):
-                    batch.append(
-                        {
-                            "dataset_id": dataset_id,
-                            "period": period,
-                            "org_unit": location,
-                            "value": value,
-                            "feature_name": field,
-                        }
-                    )
-                    if len(batch) >= OBSERVATION_INSERT_BATCH_SIZE:
-                        self.session.execute(insert(Observation), batch)
-                        batch = []
-        if batch:
-            self.session.execute(insert(Observation), batch)
+        storage_path = self.session.exec(select(DataSet.storage_path).where(DataSet.id == dataset_id)).first()
+        return dataset_store.observations_file(storage_path) if storage_path else None
 
     def observations(
         self,
@@ -396,9 +350,9 @@ class DataSetManager(DbManager[DataSet]):
                 requested = set(feature_names)
                 field_names = [name for name in field_names if name in requested]
             dataclass = create_tsdataclass(field_names)
-        if dataset.storage_uri:
+        if dataset.storage_path:
             wide = dataset_file_reader.read_wide(
-                dataset_store.observations_file(dataset.storage_uri),
+                dataset_store.observations_file(dataset.storage_path),
                 period_range=period_range,
                 org_units=org_units,
                 feature_names=feature_names,
@@ -461,17 +415,19 @@ class DataSetManager(DbManager[DataSet]):
                 f"Dataset {item_id} is still used by backtests {backtest_ids} "
                 f"and predictions {prediction_ids}; delete those first"
             )
-        storage_uri = self.session.exec(select(DataSet.storage_uri).where(DataSet.id == item_id)).first()
+        storage_path = self.session.exec(select(DataSet.storage_path).where(DataSet.id == item_id)).first()
         # Bulk statements: session.delete would load every observation through the cascade (CLIM-2158).
         self.session.exec(delete(Observation).where(col(Observation.dataset_id) == item_id))
         self.session.exec(delete(DataSet).where(col(DataSet.id) == item_id))
         self.session.commit()
         # After the row is gone, so a dataset never points at removed files. A folder that cannot be
         # removed here is reported by orphan_dataset_folders at the next startup.
-        if storage_uri:
-            dataset_store.remove_dataset_folder(storage_uri)
+        if storage_path:
+            dataset_store.remove_dataset_folder(storage_path)
 
     def orphan_dataset_folders(self) -> list[Path]:
         """Dataset folders that no dataset row points at; see ``dataset_store.orphan_folders``."""
-        storage_uris = self.session.exec(select(DataSet.storage_uri).where(col(DataSet.storage_uri).is_not(None))).all()
-        return dataset_store.orphan_folders(uri for uri in storage_uris if uri)
+        storage_paths = self.session.exec(
+            select(DataSet.storage_path).where(col(DataSet.storage_path).is_not(None))
+        ).all()
+        return dataset_store.orphan_folders(path for path in storage_paths if path)

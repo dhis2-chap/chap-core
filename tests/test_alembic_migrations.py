@@ -58,7 +58,7 @@ _COLUMNS_ADDED_BY_MIGRATIONS = [
     ("alertpolicy", "no_alert_output_code"),
     ("dataset", "masked_ranges"),
     ("dataset", "target_column"),
-    ("dataset", "storage_uri"),
+    ("dataset", "storage_path"),
     ("dataset", "sha256"),
     ("dataset", "spec_version"),
 ]
@@ -876,7 +876,7 @@ def test_dataset_storage_downgrade_is_refused_while_a_dataset_is_stored_as_files
     cfg = _make_alembic_cfg(engine)
     command.stamp(cfg, "head")
     with Session(engine) as session:
-        session.add(DataSet(name="stored as files", storage_uri="file:datasets/0123abcd"))
+        session.add(DataSet(name="stored as files", storage_path="datasets/0123abcd"))
         session.commit()
 
     with pytest.raises(RuntimeError, match="stored as files"):
@@ -885,5 +885,5 @@ def test_dataset_storage_downgrade_is_refused_while_a_dataset_is_stored_as_files
     with engine.begin() as conn:
         conn.execute(sa.text("DELETE FROM dataset"))
     command.downgrade(cfg, "c7d8e9f0a1b2")
-    assert "storage_uri" not in {column["name"] for column in sa.inspect(engine).get_columns("dataset")}
+    assert "storage_path" not in {column["name"] for column in sa.inspect(engine).get_columns("dataset")}
     command.upgrade(cfg, "head")
