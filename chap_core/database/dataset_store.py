@@ -146,6 +146,19 @@ def remove_dataset_folder(storage_path: str) -> None:
     shutil.rmtree(folder_of(storage_path), ignore_errors=True)
 
 
+def missing_folders(storage_paths: Iterable[str]) -> list[str]:
+    """The storage paths whose folder is not there, including those that are not a dataset folder at all."""
+    missing = []
+    for storage_path in storage_paths:
+        try:
+            present = folder_of(storage_path).is_dir()
+        except ValueError:
+            present = False
+        if not present:
+            missing.append(storage_path)
+    return missing
+
+
 def orphan_folders(storage_paths: Iterable[str], min_age_seconds: float = ORPHAN_AGE_SECONDS) -> list[Path]:
     """Folders in the datasets folder that no dataset row points at, oldest first. Nothing is removed.
 

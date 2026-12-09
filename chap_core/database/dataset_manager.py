@@ -425,9 +425,11 @@ class DataSetManager(DbManager[DataSet]):
         if storage_path:
             dataset_store.remove_dataset_folder(storage_path)
 
+    def stored_paths(self) -> list[str]:
+        """The ``storage_path`` of every dataset stored as files."""
+        paths = self.session.exec(select(DataSet.storage_path).where(col(DataSet.storage_path).is_not(None))).all()
+        return [path for path in paths if path]
+
     def orphan_dataset_folders(self) -> list[Path]:
         """Dataset folders that no dataset row points at; see ``dataset_store.orphan_folders``."""
-        storage_paths = self.session.exec(
-            select(DataSet.storage_path).where(col(DataSet.storage_path).is_not(None))
-        ).all()
-        return dataset_store.orphan_folders(path for path in storage_paths if path)
+        return dataset_store.orphan_folders(self.stored_paths())

@@ -945,10 +945,37 @@ def create_db_and_tables():
 
             seed_configured_models_from_config_dir(session.session)
             dataset_store.check_writable()
+            check_dataset_folders(DataSetManager(session.session))
             _report_orphan_dataset_folders(DataSetManager(session.session))
             # seed_example_datasets(session)
     else:
         logger.warning("Engine not set. Tables not created")
+
+
+def check_dataset_folders(manager: DataSetManager) -> None:
+    """Log the datasets whose folder is missing, and refuse to start when every folder is.
+
+    Every folder missing almost always means the data directory is not the one these datasets were
+    written to: a relative ``CHAP_DATA`` read from another folder, or a volume that is not mounted.
+    Serving then would answer every dataset with an error, so Chap stops instead.
+    """
+    stored = manager.stored_paths()
+    missing = dataset_store.missing_folders(stored)
+    if not missing:
+        return
+    root = dataset_store.datasets_dir().resolve()
+    if len(missing) == len(stored):
+        raise RuntimeError(
+            f"None of the {len(stored)} stored datasets has its folder in {root}. "
+            "Check that CHAP_DATA points at the data directory they were written to."
+        )
+    logger.error(
+        "%d of %d stored datasets have no folder in %s and cannot be read: %s",
+        len(missing),
+        len(stored),
+        root,
+        ", ".join(missing),
+    )
 
 
 def _report_orphan_dataset_folders(manager: DataSetManager) -> None:

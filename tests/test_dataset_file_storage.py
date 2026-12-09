@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from chap_core.database import dataset_store
+from chap_core.database.database import check_dataset_folders
 from chap_core.database.dataset_manager import DataSetManager
 from chap_core.database.dataset_tables import DataSet, DataSetCreateInfo, Observation
 from chap_core.file_io.dataset_files import SPEC_VERSION
@@ -242,3 +243,31 @@ def test_the_write_check_fails_when_the_datasets_folder_cannot_be_written(datase
     monkeypatch.setenv("CHAP_DATA", str(not_a_folder))
     with pytest.raises(OSError, match="cannot write"):
         dataset_store.check_writable()
+
+
+def test_startup_logs_a_dataset_whose_folder_is_missing(engine, health_population_data, caplog):
+    kept_id = _save(engine, health_population_data, "kept")
+    lost_id = _save(engine, health_population_data, "lost")
+    with Session(engine) as session:
+        manager = DataSetManager(session)
+        lost = _storage_path(manager, lost_id)
+        dataset_store.remove_dataset_folder(lost)
+        with caplog.at_level("ERROR"):
+            check_dataset_folders(manager)
+        assert dataset_store.missing_folders(manager.stored_paths()) == [lost]
+        assert _storage_path(manager, kept_id) not in caplog.text
+    assert "1 of 2 stored datasets have no folder" in caplog.text
+    assert lost in caplog.text
+
+
+def test_startup_refuses_when_no_dataset_has_its_folder(engine, health_population_data, monkeypatch, tmp_path):
+    _save(engine, health_population_data, "elsewhere")
+    monkeypatch.setenv("CHAP_DATA", str(tmp_path / "another-data-directory"))
+    with Session(engine) as session:
+        with pytest.raises(RuntimeError, match="CHAP_DATA"):
+            check_dataset_folders(DataSetManager(session))
+
+
+def test_startup_accepts_a_database_with_no_stored_datasets(engine):
+    with Session(engine) as session:
+        check_dataset_folders(DataSetManager(session))
