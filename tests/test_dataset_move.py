@@ -115,6 +115,17 @@ def test_rows_move_as_they_are_without_the_checks_an_import_runs(engine):
         }
 
 
+def test_a_row_without_a_feature_is_dropped_and_logged(engine, caplog):
+    with Session(engine) as session:
+        dataset_id = _rows_dataset(
+            session, [("A", "202401", "disease_cases", 1.0), ("A", "202401", None, 5.0)], ["disease_cases"]
+        )
+        with caplog.at_level("WARNING"):
+            move_all(session)
+        assert _observations(session, dataset_id) == {("A", "202401", "disease_cases"): 1.0}
+    assert f"Dataset {dataset_id} has 1 observation row(s) without a location, period or feature" in caplog.text
+
+
 def test_a_dataset_without_observations_moves_to_an_empty_file(engine):
     with Session(engine) as session:
         dataset_id = _rows_dataset(session, [], ["disease_cases"])

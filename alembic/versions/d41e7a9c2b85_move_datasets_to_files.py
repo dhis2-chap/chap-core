@@ -6,7 +6,8 @@ Each dataset keeps its row and its id, so backtests, predictions and prediction 
 pointing at it; only `storage_path`, `sha256` and `spec_version` are filled in, and its observation
 rows are deleted. The rows are turned straight into the wide observations file, without the checks
 an import runs, so a dataset that reads today moves as it is. A value stored twice for the same
-location, period and feature keeps the one stored last, and is logged.
+location, period and feature keeps the one stored last, and a row without a location, period or
+feature, which no read can show, is dropped; both are logged.
 
 Every dataset's folder is written and checked before the database is changed. If any dataset
 fails, every reason is logged, the folders are removed and the database is left as it was, so
@@ -14,9 +15,13 @@ starting again retries them all. The rows are then pointed at their folders and 
 rows deleted in the migration's transaction.
 There is no downgrade: going back to an older version means restoring a backup.
 
-This revision writes file format version 1 with its own copy of the writer and reads the tables
-through plain SQL, so later changes to Chap's models and writer cannot change what it does. Keep it
-that way: installs of any older version upgrade through it.
+This revision writes file format version 1 with its own copy of the writer, into
+`<CHAP_DATA>/datasets` on disk, and reads the tables through plain SQL, so later changes to Chap's
+models and storage code cannot change what it does. Keep it that way: installs of any older version
+upgrade through it.
+
+The rows are read in chunks with the text columns dictionary-encoded, so a dataset of ten million
+values needs a few hundred MB rather than several GB.
 
 Revision ID: d41e7a9c2b85
 Revises: b197b5ecfd4a
@@ -34,6 +39,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -42,7 +48,7 @@ import sqlalchemy as sa
 from shapely.geometry import shape
 
 from alembic import context, op
-from chap_core.database import dataset_store
+from chap_core.settings import get_settings
 
 revision: str = "d41e7a9c2b85"
 down_revision: str | Sequence[str] | None = "b197b5ecfd4a"
@@ -55,6 +61,7 @@ logger = logging.getLogger("alembic.dataset_move")
 SPEC_VERSION = "1"
 DATASETS_FOLDER = "datasets"
 KEY = ["location", "time_period", "feature_name"]
+CHUNK_ROWS = 100_000
 LOCATION_PROPERTIES = ("name", "parent", "level")
 
 dataset_table = sa.table(
@@ -108,8 +115,8 @@ def move_all(connection: sa.Connection) -> int:
     )
     if not ids:
         return 0
-    root = dataset_store.datasets_dir()
-    dataset_store.check_writable()
+    root = get_settings().data / DATASETS_FOLDER
+    _check_writable(root)
     logger.info("Moving %d dataset(s) stored as observation rows to files in %s", len(ids), root)
     written: dict[int, tuple[Path, str]] = {}
     failures = []
@@ -145,18 +152,15 @@ def move_all(connection: sa.Connection) -> int:
 def _write_dataset(connection: sa.Connection, dataset_id: int, root: Path) -> tuple[Path, str]:
     """Write one dataset's rows as its folder, check the file, and return the folder and the file's hash."""
     dataset = connection.execute(sa.select(dataset_table).where(dataset_table.c.id == dataset_id)).one()
-    rows = connection.execute(
-        sa.select(
-            observation_table.c.org_unit,
-            observation_table.c.period,
-            observation_table.c.feature_name,
-            observation_table.c.value,
+    frame = _read_rows(connection, dataset_id)
+    incomplete = frame[KEY].isna().any(axis=1)
+    if incomplete.any():
+        logger.warning(
+            "Dataset %d has %d observation row(s) without a location, period or feature; they are dropped",
+            dataset_id,
+            int(incomplete.sum()),
         )
-        .where(observation_table.c.dataset_id == dataset_id)
-        .order_by(observation_table.c.id)
-    )
-    frame = pd.DataFrame.from_records([tuple(row) for row in rows], columns=[*KEY, "value"])
-    frame["value"] = frame["value"].astype(float)
+        frame = frame[~incomplete]
     duplicated = frame.duplicated(KEY, keep="last")
     if duplicated.any():
         logger.warning(
@@ -182,15 +186,73 @@ def _write_dataset(connection: sa.Connection, dataset_id: int, root: Path) -> tu
     return folder, sha256
 
 
+def _read_rows(connection: sa.Connection, dataset_id: int) -> pd.DataFrame:
+    """The dataset's observation rows in stored order, the text columns as categoricals."""
+    result = connection.execute(
+        sa.select(
+            observation_table.c.org_unit,
+            observation_table.c.period,
+            observation_table.c.feature_name,
+            observation_table.c.value,
+        )
+        .where(observation_table.c.dataset_id == dataset_id)
+        .order_by(observation_table.c.id)
+        .execution_options(stream_results=True)
+    )
+    chunks = []
+    for rows in result.partitions(CHUNK_ROWS):
+        columns = list(zip(*rows, strict=True))
+        chunks.append(
+            pa.table(
+                {
+                    **{
+                        name: pa.array(values, pa.string()).dictionary_encode()
+                        for name, values in zip(KEY, columns[:3], strict=True)
+                    },
+                    "value": pa.array(columns[3], pa.float64()),
+                }
+            )
+        )
+    if not chunks:
+        return pd.DataFrame({**{name: pd.Series(dtype="category") for name in KEY}, "value": pd.Series(dtype=float)})
+    return pa.concat_tables(chunks).to_pandas()
+
+
+def _check_writable(root: Path) -> None:
+    """Fail with a clear message unless a file can be written in ``root``."""
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = root / f".tmp-write-check-{uuid.uuid4().hex}"
+        probe.write_bytes(b"")
+        probe.unlink()
+    except OSError as error:
+        raise OSError(f"Chap stores datasets in {root}, which it cannot write to: {error}") from error
+
+
 def _wide(frame: pd.DataFrame, covariates: list[str]) -> pd.DataFrame:
-    """One row per location and period and one column per feature, the covariates first, in their stored order."""
-    features = [*covariates, *sorted(set(frame["feature_name"].dropna()) - set(covariates))]
-    if frame.empty:
-        return pd.DataFrame({"location": [], "time_period": [], **{name: pd.Series(dtype=float) for name in features}})
-    wide = frame.pivot(index=["location", "time_period"], columns="feature_name", values="value")
-    wide = wide.reindex(columns=features).astype(float).reset_index()
-    wide.columns.name = None
-    return wide
+    """One row per location and period and one column per feature, the covariates first, in their stored order.
+
+    ``frame`` has one row per value and categorical key columns; the pivot works on their codes.
+    """
+    present = {str(name) for name in frame["feature_name"].unique()}
+    features = [*covariates, *sorted(present - set(covariates))]
+    locations, periods = frame["location"].cat, frame["time_period"].cat
+    period_count = len(periods.categories)
+    pair = locations.codes.to_numpy(np.int64) * period_count + periods.codes.to_numpy(np.int64)
+    pairs, row = np.unique(pair, return_inverse=True)
+    column_of = {name: number for number, name in enumerate(features)}
+    category_column = np.array(
+        [column_of.get(str(name), -1) for name in frame["feature_name"].cat.categories], dtype=np.int64
+    )
+    values = np.full((len(pairs), len(features)), np.nan)
+    values[row, category_column[frame["feature_name"].cat.codes.to_numpy()]] = frame["value"].to_numpy(float)
+    return pd.DataFrame(
+        {
+            "location": np.asarray(locations.categories, dtype=object)[pairs // period_count],
+            "time_period": np.asarray(periods.categories, dtype=object)[pairs % period_count],
+            **{name: values[:, number] for number, name in enumerate(features)},
+        }
+    )
 
 
 def _write_folder(folder: Path, observations: pd.DataFrame, geojson: dict | None, info: dict) -> str:
