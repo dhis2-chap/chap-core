@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Collection
 from typing import cast
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -145,16 +146,20 @@ RETIRED_GIT_TEMPLATE_URLS = (
 )
 
 
-def archive_retired_git_templates(wrapper: SessionWrapper) -> None:
+def archive_retired_git_templates(wrapper: SessionWrapper, configured_urls: Collection[str] = ()) -> None:
     """Archive the retired templates in a database that was seeded while they were still configured.
 
     They are matched on the repository they were seeded from, so a template that reuses
-    one of their names from another source is left alone.
+    one of their names from another source is left alone. A repository in ``configured_urls``
+    is one the deployment still lists in its own config, so its templates are kept.
     """
+    urls = [url for url in RETIRED_GIT_TEMPLATE_URLS if url not in configured_urls]
+    if not urls:
+        return
     retired = wrapper.session.exec(
         select(ModelTemplateDB).where(
             col(ModelTemplateDB.archived).is_(False),
-            or_(*(col(ModelTemplateDB.source_url).startswith(f"{url}@") for url in RETIRED_GIT_TEMPLATE_URLS)),
+            or_(*(col(ModelTemplateDB.source_url).startswith(f"{url}@") for url in urls)),
         )
     ).all()
     for template in retired:
@@ -165,9 +170,8 @@ def seed_configured_models_from_config_dir(
     session, directory=get_config_path() / "configured_models", skip_chapkit_models=False
 ):
     wrapper = SessionWrapper(session=session)
-    # Before seeding, so that a deployment that still lists one of them in its own config keeps it.
-    archive_retired_git_templates(wrapper)
     configured_models = parse_local_model_config_from_directory(directory)
+    archive_retired_git_templates(wrapper, {config.url.removesuffix("/") for config in configured_models})
     for config in configured_models:
         if config.uses_chapkit:
             if skip_chapkit_models:

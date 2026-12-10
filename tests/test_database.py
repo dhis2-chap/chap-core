@@ -450,6 +450,9 @@ def test_retired_git_templates_are_archived(engine):
         kept_id = session.add_or_update_model_template(
             ModelTemplateDB(name="ewars_template", version="fork", source_url="https://github.com/example/fork@abc")
         )
+        # A deployment that still lists the repository in its own config keeps the template.
+        archive_retired_git_templates(session, {"https://github.com/dhis2-chap/ewars_template"})
+        assert not session.get_model_template(retired_id).archived
         archive_retired_git_templates(session)
         assert session.get_model_template(retired_id).archived
         assert not session.get_model_template(kept_id).archived
