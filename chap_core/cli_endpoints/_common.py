@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from chap_core.database.dataset_tables import DataConfiguration
     from chap_core.database.model_templates_and_config_tables import ModelConfiguration
     from chap_core.external.model_configuration import ModelTemplateConfigV2
+    from chap_core.file_io.dataset_files import DatasetFileMetadata
     from chap_core.models.external_model import ExternalModel
     from chap_core.models.model_template import ModelTemplate
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
@@ -130,12 +131,43 @@ def create_model_lists(model_configuration_yaml: str | None, model_name: str) ->
     return model_configuration_yaml_list, model_list
 
 
-def resolve_csv_path(dataset_csv: str | Path) -> tuple[Path, Path | None]:
-    """If dataset_csv is a URL, download it and return local path + optional geojson path.
+def is_parquet_file(path: Path) -> bool:
+    """Whether `path` is a Parquet file, recognised by its first bytes as the upload endpoint does.
 
-    For local paths, returns the path unchanged with no geojson path.
-    For URLs, downloads the CSV using pooch and also attempts to download
-    a companion .geojson file from the same URL with the extension replaced.
+    Raises ValueError for a file named ``.parquet`` that is not Parquet, rather than reading it as a CSV.
+    """
+    from chap_core.file_io.dataset_files import PARQUET_MAGIC
+
+    with open(path, "rb") as f:
+        found = f.read(len(PARQUET_MAGIC)) == PARQUET_MAGIC
+    if not found and path.suffix.lower() == ".parquet":
+        raise ValueError(f"{path} is not a Parquet file: it does not start with the bytes {PARQUET_MAGIC!r}")
+    return found
+
+
+def locations_file_names(observations_name: str) -> list[str]:
+    """The names a Parquet observations file's locations file may have, most preferred first.
+
+    The last ``observations`` in the file name is replaced by ``locations``, with a ``.parquet``
+    (GeoParquet) or ``.geojson`` extension: ``laos_observations.parquet`` pairs with
+    ``laos_locations.parquet`` or ``laos_locations.geojson``. A name without ``observations`` has none.
+    """
+    stem = Path(observations_name).stem
+    head, found, tail = stem.rpartition("observations")
+    if not found:
+        return []
+    return [f"{head}locations{tail}{suffix}" for suffix in (".parquet", ".geojson")]
+
+
+def resolve_csv_path(dataset_csv: str | Path, find_locations: bool = True) -> tuple[Path, Path | None]:
+    """If dataset_csv is a URL, download it and return local path + optional locations path.
+
+    With `find_locations` False (the locations file is given separately), only the dataset is downloaded.
+
+    For local paths, returns the path unchanged with no locations path.
+    For URLs, downloads the file using pooch and also attempts to download its locations: for a
+    CSV, a companion .geojson file from the same URL with the extension replaced; for a Parquet
+    observations file, the names from `locations_file_names` next to it.
     """
     dataset_csv = str(dataset_csv)
     if not dataset_csv.startswith(("http://", "https://")):
@@ -143,36 +175,51 @@ def resolve_csv_path(dataset_csv: str | Path) -> tuple[Path, Path | None]:
 
     import pooch
 
-    logger.info(f"Downloading CSV from URL: {dataset_csv}")
+    logger.info(f"Downloading dataset from URL: {dataset_csv}")
     local_path = Path(pooch.retrieve(dataset_csv, known_hash=None))
+    if not find_locations:
+        return local_path, None
 
-    geojson_url = dataset_csv.replace(".csv", ".geojson")
-    geojson_path = None
-    try:
-        geojson_path = Path(pooch.retrieve(geojson_url, known_hash=None))
-        logger.info(f"Downloaded companion GeoJSON from: {geojson_url}")
-    except Exception:
-        logger.debug(f"No companion GeoJSON found at: {geojson_url}")
-
-    return local_path, geojson_path
+    if is_parquet_file(local_path):
+        # Keep the query string, as the CSV branch does, for URLs that carry a token in it.
+        path, separator, query = dataset_csv.partition("?")
+        base, _, name = path.rpartition("/")
+        candidates = [f"{base}/{candidate}{separator}{query}" for candidate in locations_file_names(name)]
+    else:
+        candidates = [dataset_csv.replace(".csv", ".geojson")]
+    for url in candidates:
+        try:
+            locations_path = Path(pooch.retrieve(url, known_hash=None))
+        except Exception:
+            logger.debug(f"No companion locations file found at: {url}")
+            continue
+        logger.info(f"Downloaded companion locations file from: {url}")
+        return local_path, locations_path
+    logger.warning(
+        f"No locations file found next to {dataset_csv}, so the dataset has no polygons. "
+        "Download it and pass it with --locations if it is elsewhere or needs its own signed link."
+    )
+    return local_path, None
 
 
 def discover_geojson(csv_path: Path) -> Path | None:
     """
-    Discover GeoJSON file alongside CSV file.
+    Discover the locations file alongside a dataset file.
 
-    Looks for a file with the same name as the CSV but with .geojson extension.
+    For a CSV, looks for a file with the same name but with .geojson extension. For a Parquet
+    observations file, looks for the names from `locations_file_names` in the same directory.
 
     Args:
-        csv_path: Path to CSV file
+        csv_path: Path to the CSV or Parquet observations file
 
     Returns:
-        Path to GeoJSON file if it exists, None otherwise
+        Path to the locations file if it exists, None otherwise
     """
-    geojson_path = Path(str(csv_path).replace(".csv", ".geojson"))
-    if geojson_path.exists():
-        return geojson_path
-    return None
+    if csv_path.exists() and is_parquet_file(csv_path):
+        candidates = [csv_path.with_name(name) for name in locations_file_names(csv_path.name)]
+    else:
+        candidates = [Path(str(csv_path).replace(".csv", ".geojson"))]
+    return next((path for path in candidates if path.exists()), None)
 
 
 def load_data_configuration(path: Path | None) -> DataConfiguration | None:
@@ -198,6 +245,147 @@ def load_data_configuration(path: Path | None) -> DataConfiguration | None:
     return DataConfiguration.model_validate(content or {})
 
 
+def _dataset_file_error(path: Path, error: Exception) -> ValueError:
+    """A ValueError for a dataset file Chap cannot read, explaining the size limits."""
+    from chap_core.file_io.dataset_files import DatasetFileTooLargeError
+
+    message = f"{path}: {error}"
+    if isinstance(error, DatasetFileTooLargeError):
+        message += (
+            ". Parquet datasets and their locations files are read with the limits of the REST upload "
+            "(POST /v1/crud/datasets/files), "
+            "so a dataset that works on the command line can also be uploaded. "
+            "A CSV file of the same data has no such limit."
+        )
+    return ValueError(message)
+
+
+def _read_dataset_file(path: Path, read: Any) -> Any:
+    """Read a dataset file with `read` (a reader from `dataset_files`), within the upload's file size limit."""
+    from chap_core.file_io.dataset_files import MAX_FILE_BYTES, DatasetFileError, DatasetFileTooLargeError
+
+    try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise DatasetFileTooLargeError(f"the file is larger than {MAX_FILE_BYTES} bytes")
+        return read(path.read_bytes())
+    except DatasetFileError as e:
+        raise _dataset_file_error(path, e) from e
+
+
+def read_dataset_table(
+    path: Path, column_mapping: dict[str, str] | None = None
+) -> tuple[pd.DataFrame, DatasetFileMetadata | None]:
+    """Read a dataset file as it is: a CSV, or a Parquet observations file with its ``chap.*`` settings.
+
+    A Parquet file is read as the upload endpoint reads it, with the same checks and limits. The
+    settings are None for a CSV. Columns are renamed with `column_mapping` ({target: source}).
+    Raises ValueError for a Parquet file Chap cannot read.
+    """
+    import pandas as pd
+
+    metadata = None
+    if is_parquet_file(path):
+        from chap_core.file_io.dataset_files import read_observations
+
+        frame, metadata = _read_dataset_file(path, read_observations)
+    else:
+        frame = pd.read_csv(path)
+    if column_mapping is not None:
+        logging.info(f"Applying column mapping: {column_mapping}")
+        frame = frame.rename(columns={v: k for k, v in column_mapping.items()})
+    return frame, metadata
+
+
+def _set_locations(dataset: DataSet, locations_path: Path) -> None:
+    """Set the polygons in `locations_path` on `dataset`, the same way for a CSV and a Parquet dataset.
+
+    GeoJSON is read as the command line always has (a feature's id may be in its ``id`` property).
+    GeoParquet is read as the upload reads it, within the upload's size limit.
+    """
+    from chap_core.geometry import Polygons
+
+    logging.info(f"Loading polygons from {locations_path}")
+    polygons: Any
+    if is_parquet_file(locations_path):
+        from chap_core.file_io.dataset_files import read_locations
+
+        polygons = Polygons(_read_dataset_file(locations_path, read_locations))
+    else:
+        polygons = Polygons.from_file(locations_path, id_property="id")
+    dataset.set_polygons(polygons.data)
+
+
+def _load_dataset_from_parquet(
+    path: Path,
+    locations_path: Path | None,
+    column_mapping: dict[str, str] | None,
+    data_configuration: DataConfiguration | None,
+) -> DataSet:
+    """Load a Parquet observations file and its locations file with the settings in its ``chap.*`` metadata.
+
+    The values become a dataset exactly as a CSV of the same data does, so replacing a CSV with
+    Parquet changes nothing in how it is read: mixed period spellings and missing periods are
+    errors, and gaps stay as they are. What the format adds are its ``chap.*`` settings: the
+    target column is used as `disease_cases`, and the file's masked ranges mask it.
+    """
+    from chap_core.assessment.evaluation_setup import (
+        DEFAULT_TARGET_COLUMN,
+        check_target_column,
+        use_as_disease_cases,
+    )
+    from chap_core.assessment.target_mask import MASK_INDICATOR_FIELD, check_target_column_allows_masking
+    from chap_core.database.dataset_tables import check_masked_ranges
+    from chap_core.spatio_temporal_data.temporal_dataclass import DataSet, DataSetMetaData
+
+    frame, metadata = read_dataset_table(path, column_mapping)
+    assert metadata is not None
+    settings = metadata.dataset
+    target = settings.target_column
+    if column_mapping and target != DEFAULT_TARGET_COLUMN:
+        clashing = {
+            f"{name}: {source}"
+            for name, source in column_mapping.items()
+            if target in (name, source) or name == DEFAULT_TARGET_COLUMN
+        }
+        if clashing:
+            raise ValueError(
+                f"{path} sets the target column {target!r} in its chap.dataset metadata, so --data-source-mapping "
+                f"cannot rename it or produce {target!r} or {DEFAULT_TARGET_COLUMN!r} ({', '.join(sorted(clashing))}). "
+                "Set the target in one place."
+            )
+    if MASK_INDICATOR_FIELD in frame.columns:
+        raise ValueError(
+            f"{path} has a {MASK_INDICATOR_FIELD!r} column, which is reserved: it is added by masking. "
+            "Use masked ranges in the file's chap.dataset metadata instead."
+        )
+    configured = data_configuration.masked_ranges if data_configuration is not None else []
+    if settings.masked_ranges and configured:
+        raise ValueError(
+            f"Masked ranges are set both in {path} (chap.dataset metadata) and in --data-configuration. "
+            "Set them in one place."
+        )
+    try:
+        check_masked_ranges(settings.masked_ranges)
+    except ValueError as e:
+        raise ValueError(f"{path}: invalid masked ranges in chap.dataset metadata: {e}") from e
+    masked_ranges = settings.masked_ranges or configured
+
+    # A CSV with duplicate rows fails too, but deep inside the dataset; name the row instead.
+    duplicated = frame.duplicated(["location", "time_period"])
+    if duplicated.any():
+        first = frame[duplicated].iloc[0]
+        raise ValueError(f"{path} has more than one row for location {first.location!r}, period {first.time_period!r}")
+    dataset: DataSet = DataSet.from_pandas(frame)
+    dataset.metadata = DataSetMetaData(name=settings.name or path.stem, filename=str(path))
+    if locations_path is not None:
+        _set_locations(dataset, locations_path)
+
+    check_target_column(dataset, settings.target_column)
+    check_target_column_allows_masking(masked_ranges, settings.target_column)
+    dataset = use_as_disease_cases(dataset, settings.target_column)
+    return dataset.apply_masked_ranges(masked_ranges)
+
+
 def load_dataset_from_csv(
     csv_path: Path,
     geojson_path: Path | None = None,
@@ -205,22 +393,30 @@ def load_dataset_from_csv(
     data_configuration: DataConfiguration | None = None,
 ) -> DataSet:
     """
-    Load dataset from CSV file with optional GeoJSON polygons.
+    Load dataset from a CSV file with optional GeoJSON polygons, or from Parquet dataset files.
+
+    A Parquet observations file (recognised by its content) becomes the same dataset as a CSV of
+    the same data, with its ``chap.*`` settings applied (see docs/webapi/dataset-files.md): the
+    target column is used as `disease_cases`. For either, `geojson_path` is the locations file,
+    GeoJSON or GeoParquet.
 
     Args:
-        csv_path: Path to CSV file with disease data
-        geojson_path: Optional path to GeoJSON file with polygon boundaries
+        csv_path: Path to CSV file with disease data, or to a Parquet observations file
+        geojson_path: Optional path to GeoJSON file with polygon boundaries (or the locations file)
         column_mapping: Optional mapping from covariate names (keys) to CSV column names (values).
             If provided, columns will be renamed before creating the DataSet.
         data_configuration: Optional data settings; its masked ranges mask `disease_cases` in the
             loaded dataset (CLIM-1300).
 
     Returns:
-        DataSet loaded from CSV with polygons if provided
+        DataSet loaded from the file with polygons if provided
     """
+    if is_parquet_file(csv_path):
+        logging.info(f"Loading dataset from Parquet file {csv_path}")
+        return _load_dataset_from_parquet(csv_path, geojson_path, column_mapping, data_configuration)
+
     import pandas as pd
 
-    from chap_core.geometry import Polygons
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet, DataSetMetaData
 
     logging.info(f"Loading dataset from {csv_path}")
@@ -237,10 +433,7 @@ def load_dataset_from_csv(
         dataset = DataSet.from_csv(csv_path)
 
     if geojson_path is not None:
-        logging.info(f"Loading polygons from {geojson_path}")
-        polygons = Polygons.from_file(geojson_path, id_property="id")
-        polygons.filter_locations(dataset.locations())
-        dataset.set_polygons(polygons.data)
+        _set_locations(dataset, geojson_path)
 
     from chap_core.assessment.target_mask import MASK_INDICATOR_FIELD
 

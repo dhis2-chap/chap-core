@@ -227,6 +227,32 @@ def laos_csv(data_path):
 
 
 @pytest.fixture
+def laos_dataset_files(laos_csv, tmp_path):
+    """Write `laos_csv` as Parquet dataset files and return the observations path.
+
+    Call it with the observations file's ``chap.*`` settings and, optionally, columns to rename
+    ({old: new}). The files are ``laos_observations.parquet`` and ``laos_locations.parquet``.
+    """
+    import pyarrow.parquet as pq
+
+    from chap_core.cli_endpoints._common import load_dataset_from_csv
+    from chap_core.file_io.dataset_files import DatasetFileMetadata, write_dataset_files
+
+    def write(metadata: "DatasetFileMetadata | None" = None, rename: dict[str, str] | None = None):
+        directory = tmp_path / "dataset_files"
+        dataset = load_dataset_from_csv(laos_csv, laos_csv.with_suffix(".geojson"))
+        observations, locations = write_dataset_files(dataset, directory, metadata)
+        if rename:
+            table = pq.read_table(observations)
+            renamed = table.rename_columns([rename.get(name, name) for name in table.column_names])
+            pq.write_table(renamed.replace_schema_metadata(table.schema.metadata), observations)
+        locations.rename(directory / "laos_locations.parquet")
+        return observations.rename(directory / "laos_observations.parquet")
+
+    return write
+
+
+@pytest.fixture
 def nicaragua_path(data_path):
     return (data_path / "nicaragua_weekly_data").with_suffix(".csv")
 

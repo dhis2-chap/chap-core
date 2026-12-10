@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 from chap_core.api_types import BacktestParams, EstimatorMode, EstimatorOptions
 from chap_core.assessment.evaluation import Evaluation
 from chap_core.assessment.evaluation_metadata import EvaluatedModel
-from chap_core.assessment.evaluation_setup import EvaluationSetup, check_target_column
+from chap_core.assessment.evaluation_setup import EvaluationSetup, check_target_column, use_as_disease_cases
 from chap_core.assessment.forecast import forecast_ahead
 from chap_core.assessment.metrics import compute_all_aggregated_metrics
 from chap_core.assessment.target_mask import (
@@ -70,23 +70,6 @@ def convert_dicts_to_models(func):
         return func(*bound.args, **bound.kwargs)
 
     return wrapper
-
-
-def _use_as_disease_cases(dataset: DataSet, column: str) -> DataSet:
-    """Expose `column` as `disease_cases` for models and scoring, dropping the original one."""
-    if column == "disease_cases":
-        return dataset
-    fields = {name: name for name in dataset.field_names() if name not in (column, "disease_cases")}
-    fields["disease_cases"] = column
-    data_class = create_tsdataclass(list(fields))
-    return DataSet(
-        {
-            location: data_class(data.time_period, **{new: getattr(data, old) for new, old in fields.items()})
-            for location, data in dataset.items()
-        },
-        polygons=dataset.polygons,
-        metadata=dataset.metadata,
-    )
 
 
 def load_masked_dataset(session: Session, dataset_id: int, target_column: str | None = None) -> tuple[DataSet, str]:
@@ -163,7 +146,7 @@ def run_backtest(
         except Exception:
             logger.warning(f"Could not request baselines for specification {specification.id}", exc_info=True)
             session.session.rollback()
-    dataset = _use_as_disease_cases(dataset, target_column)
+    dataset = use_as_disease_cases(dataset, target_column)
     # Checked after the target is moved to disease_cases, since the model never sees the target column.
     require_model_covariates(
         dataset, configured_model.model_template.required_covariates, configured_model.additional_continuous_covariates
@@ -210,7 +193,7 @@ def run_hpo_backtest(
     dataset, target_column = load_masked_dataset(session.session, specification.dataset_id, setup.target_column)
     dataset = setup.apply(dataset)
     # same as create_backtest
-    dataset = _use_as_disease_cases(dataset, target_column)
+    dataset = use_as_disease_cases(dataset, target_column)
     require_model_covariates(dataset, template_db.required_covariates, request.additional_continuous_covariates)
     # for HPO
     base_configuration = ModelConfiguration(additional_continuous_covariates=(request.additional_continuous_covariates))
@@ -366,7 +349,7 @@ def run_prediction(
 
     dataset, target_column = load_masked_dataset(session.session, int(dataset_id))
     check_target_column(dataset, target_column)
-    dataset = _use_as_disease_cases(dataset, target_column)
+    dataset = use_as_disease_cases(dataset, target_column)
 
     status_logger.info(f"Training model and generating {n_periods} period forecast")
     # A name resolves to the live configuration. Callers with a pinned row, such as a

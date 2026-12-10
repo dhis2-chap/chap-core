@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path  # noqa: TC003 — used at runtime via cyclopts get_type_hints()
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
-import pandas as pd
 from cyclopts import Parameter
 
 from chap_core.api_types import RunConfig
@@ -20,10 +19,16 @@ from chap_core.cli_endpoints._common import (
     get_configuration,
     get_estimator,
     load_dataset_from_csv,
+    read_dataset_table,
     resolve_csv_path,
     resolve_period_arg,
     warn_unused_covariates,
 )
+
+if TYPE_CHECKING:
+    import pandas as pd
+
+    from chap_core.file_io.dataset_files import DatasetFileMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +41,9 @@ def _validate_datasets(original_df: pd.DataFrame, cf_df: pd.DataFrame, counterfa
     - Every column listed in counterfactual_columns is present in both datasets.
     - At least one value differs in each listed column between the two datasets.
     """
+    # A CSV reader turns a period such as 201001 into a number, while Parquet keeps it as text.
+    original_df = original_df.astype({"location": str, "time_period": str})
+    cf_df = cf_df.astype({"location": str, "time_period": str})
     original_periods = set(zip(original_df["location"], original_df["time_period"], strict=False))
     cf_periods = set(zip(cf_df["location"], cf_df["time_period"], strict=False))
     if original_periods != cf_periods:
@@ -50,9 +58,36 @@ def _validate_datasets(original_df: pd.DataFrame, cf_df: pd.DataFrame, counterfa
     key = ["location", "time_period"]
     original_aligned = original_df.set_index(key)[counterfactual_columns].sort_index()
     cf_aligned = cf_df.set_index(key)[counterfactual_columns].sort_index()
-    identical_cols = [col for col in counterfactual_columns if original_aligned[col].equals(cf_aligned[col])]
+    identical_cols = [col for col in counterfactual_columns if _same_values(original_aligned[col], cf_aligned[col])]
     if identical_cols:
         raise ValueError(f"No differences found in counterfactual columns: {identical_cols}")
+
+
+def _check_same_dataset_settings(
+    original: DatasetFileMetadata | None, counterfactual: DatasetFileMetadata | None
+) -> None:
+    """Both files must load the same way: a Parquet file's target column and masked ranges change its columns."""
+
+    def settings(metadata: DatasetFileMetadata | None) -> tuple[str, list]:
+        if metadata is None:
+            return "disease_cases", []
+        return metadata.dataset.target_column, metadata.dataset.masked_ranges
+
+    if settings(original) != settings(counterfactual):
+        raise ValueError(
+            "The dataset and the counterfactual must have the same target column and masked ranges. "
+            f"The dataset has {settings(original)}, the counterfactual {settings(counterfactual)}; "
+            "a CSV has disease_cases and no masked ranges."
+        )
+
+
+def _same_values(original: pd.Series, counterfactual: pd.Series) -> bool:
+    """Compare values, not dtypes: a CSV may read a column as integers where Parquet has decimals."""
+    from pandas.api.types import is_numeric_dtype
+
+    if is_numeric_dtype(original) and is_numeric_dtype(counterfactual):
+        return original.astype(float).equals(counterfactual.astype(float))
+    return original.equals(counterfactual)
 
 
 def causal_cmd(
@@ -216,8 +251,9 @@ def causal_cmd(
     cf_csv_path, _ = resolve_csv_path(counterfactual_csv)
     geojson_path = url_geojson_path or discover_geojson(original_csv_path)
 
-    original_df = pd.read_csv(original_csv_path)
-    cf_df = pd.read_csv(cf_csv_path)
+    original_df, original_metadata = read_dataset_table(original_csv_path)
+    cf_df, cf_metadata = read_dataset_table(cf_csv_path)
+    _check_same_dataset_settings(original_metadata, cf_metadata)
     _validate_datasets(original_df, cf_df, counterfactual_columns)
 
     available_periods = original_df["time_period"].apply(TimePeriod.parse)
