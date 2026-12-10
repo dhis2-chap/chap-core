@@ -88,10 +88,6 @@ jobs:
       #    username: ${{ github.actor }}
       #    password: ${{ secrets.GITHUB_TOKEN }}
 
-      #- name: Pull worker image from cache
-      #  run: |
-      #    docker pull ghcr.io/dhis2-chap/chap-worker-with-inla@sha256:634bb3e61e66f9c1c2d499c495d294cd5f287078ae7b54629114066f8ec75aab
-
       # - name: Free Disk Space (Ubuntu)
       #   uses: jlumbroso/free-disk-space@main
       #   with:
@@ -124,15 +120,6 @@ jobs:
         with:
           default: "3.13"
           command: ""
-      # Dockerfile.worker builds on ghcr.io/dhis2-chap/chap-worker-with-inla, which is
-      # private, so the build needs a login; the workflow token has packages: read.
-      - name: Log in to GitHub Container Registry
-        if: needs.changes.outputs.code == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Run full suite
         if: needs.changes.outputs.code == 'true'
         run: |

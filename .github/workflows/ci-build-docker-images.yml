@@ -80,7 +80,7 @@ jobs:
             dockerfile: Dockerfile
             platform: linux/arm64
             runner: ubuntu-24.04-arm
-          # The worker base image (chap-worker-with-inla) is amd64 only.
+          # The worker image is published for amd64 only.
           - name: chap-worker
             dockerfile: Dockerfile.worker
             platform: linux/amd64

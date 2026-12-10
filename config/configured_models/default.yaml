@@ -12,14 +12,6 @@
 #- with a new sha fails startup: add a new label instead.
 #-
 
-- url: https://github.com/dhis2-chap/chap_auto_ewars
-  versions:
-    stable: "@209759add6e13778f7061b8add8fbe814799a6cb"
-
-- url: https://github.com/dhis2-chap/chap_auto_ewars_weekly
-  versions:
-    stable: "@4f40dd4be671f1d64855c06b10462bd6caddb765"
-
 - url: https://github.com/sandvelab/monthly_ar_model
   versions:
     stable: "@5d630df4f43542093f095c7378d47f8053f9f4fa"
@@ -45,22 +37,6 @@
   name: auto_regressive_weekly_v2
   versions:
     stable: "@55f8fa523fbf2ebd9e2f7f17358b76c66a16c2c9"
-
-- url: https://github.com/dhis2-chap/ewars_template
-  versions:
-    v1: "d666546c3975994183a6386468af217aba06b6c5"
-    v3: 'e4520a2123a3228c10947f2b25029c3f7190e320'
-    v4: 'cb4edc53ce3ed1353ae5b60a501b23095d8430fc'
-    v5: '5b2affb989f4900251f75ba95c3bd814e255357d'
-    v6: 'cdd06ed61ee0f6eccab1fc9b9d74eb52cb122539'
-  configurations:
-    default:
-      user_option_values:
-        n_lags: 3
-        precision: 1
-      additional_continuous_covariates:
-        - rainfall
-        - mean_temperature
 
 - url: https://github.com/dhis2-chap/chtorch
   versions:

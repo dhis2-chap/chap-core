@@ -11,14 +11,14 @@ from chap_core.models.builtin import BUILTIN_SOURCE_PREFIX
 
 
 @pytest.mark.parametrize(
-    "name, source_url, loaded_name, ignore_env, should_fail",
+    "name, source_url, loaded_name, should_fail",
     [
-        ("alias", "https://github.com/example/model@abc123", "original", False, False),
-        ("chap_ewars_test", "https://github.com/example/model@abc123", "original", True, False),
-        ("builtin_model", f"{BUILTIN_SOURCE_PREFIX}builtin_model", "wrong_name", False, True),
+        ("alias", "https://github.com/example/model@abc123", "original", False),
+        ("chap_ewars_test", "https://github.com/example/model@abc123", "original", False),
+        ("builtin_model", f"{BUILTIN_SOURCE_PREFIX}builtin_model", "wrong_name", True),
     ],
 )
-def test_get_model_template_with_code_non_chapkit(monkeypatch, name, source_url, loaded_name, ignore_env, should_fail):
+def test_get_model_template_with_code_non_chapkit(monkeypatch, name, source_url, loaded_name, should_fail):
     wrapper = db.SessionWrapper()
     stored = ModelTemplateDB(name=name, version="v1", source_url=source_url)
     monkeypatch.setattr(wrapper, "get_model_template", lambda _: stored)
@@ -33,7 +33,8 @@ def test_get_model_template_with_code_non_chapkit(monkeypatch, name, source_url,
             wrapper.get_model_template_with_code(1)
     else:
         assert wrapper.get_model_template_with_code(1) is executable
-    loader.assert_called_once_with(source_url, ignore_env=ignore_env)
+    # No template runs outside its declared environment, whatever its name.
+    loader.assert_called_once_with(source_url)
 
 
 @pytest.mark.parametrize(
