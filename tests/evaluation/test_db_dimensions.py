@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
+from tests.dataset_rows import move_all
 from chap_core.assessment.backtest_plots.db_dimensions import (
     HorizonDistanceDimension,
     LocationDimension,
@@ -32,6 +33,7 @@ def db_session(backtest):
     with Session(engine) as session:
         session.add(backtest)
         session.commit()
+        move_all(session)
         session.refresh(backtest)
         yield session
 
@@ -97,11 +99,10 @@ def test_horizon_filter_matches_full_scan(db_session, backtest):
     assert _records(pd.DataFrame(filtered.forecasts), FORECAST_COLS) == _records(expected, FORECAST_COLS)
 
 
-def test_observations_follow_the_specification_target(db_session, backtest):
+def test_observations_follow_the_specification_target(db_session, backtest, edit_stored_dataset):
     backtest.specification.target_column = "cases"
-    for observation in backtest.dataset.observations:
-        observation.feature_name = "cases"
     db_session.commit()
+    edit_stored_dataset(db_session, backtest.dataset_id, lambda frame: frame.rename(columns={"disease_cases": "cases"}))
 
     filtered = load_filtered_flat_data(db_session, backtest, {}, [])
 

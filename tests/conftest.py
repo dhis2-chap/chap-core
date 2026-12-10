@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlmodel import SQLModel
 
+from tests.dataset_rows import move_all
 from chap_core import util
 from chap_core.api_types import RequestV1
 from chap_core.assessment.dataset_splitting import train_test_generator
@@ -218,6 +219,87 @@ def tests_path():
 def health_population_data(data_path):
     file_name = (data_path / "health_population_data").with_suffix(".csv")
     return DataSet.from_pandas(pd.read_csv(file_name), HealthPopulationData)
+
+
+@pytest.fixture(autouse=True)
+def dataset_file_storage(tmp_path, monkeypatch):
+    """Every test stores its datasets in a data directory of its own. Returns the data directory."""
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("CHAP_DATA", str(data_dir))
+    return data_dir
+
+
+@pytest.fixture
+def edit_stored_dataset():
+    """Rewrite a stored dataset's files after an edit of its wide observations frame.
+
+    Tests use it where they would once have edited observation rows: ``edit`` takes the frame
+    (``location``, ``time_period`` and one column per feature) and returns the frame to store.
+    """
+    import pyarrow.parquet as pq
+
+    from chap_core.database import dataset_store
+    from chap_core.database.dataset_tables import DataSet as DataSetRow
+    from chap_core.file_io.dataset_files import DatasetInfo
+
+    def edit_dataset(session, dataset_id, edit):
+        dataset = session.get(DataSetRow, dataset_id)
+        old_path = dataset.storage_path
+        frame = pq.read_table(dataset_store.observations_file(old_path)).to_pandas()
+        folder = dataset_store.folder_of(old_path)
+        polygons = None
+        if dataset.geojson:
+            from chap_core.api_types import FeatureCollectionModel
+
+            polygons = FeatureCollectionModel.model_validate_json(dataset.geojson)
+        stored = dataset_store.write_frame_folder(
+            edit(frame), polygons, DatasetInfo(name=dataset.name, target_column=dataset.target_column)
+        )
+        dataset.storage_path, dataset.sha256 = stored.storage_path, stored.sha256
+        session.add(dataset)
+        session.commit()
+        dataset_store.remove_dataset_folder(old_path)
+        assert not folder.exists()
+
+    return edit_dataset
+
+
+@pytest.fixture
+def move_to_rows():
+    """Turn a saved dataset into one stored as observation rows, as datasets were before file storage.
+
+    Its values are written as rows and its folder removed. Run ``tests.dataset_rows.move_all`` after
+    it, as upgrading does, to test the move.
+    """
+    from chap_core.database import dataset_store
+    from chap_core.database.dataset_manager import DataSetManager
+    from chap_core.database.dataset_tables import DataSet as DataSetRow
+    from chap_core.database.dataset_tables import Observation
+
+    def move(session, dataset_id):
+        observations = DataSetManager(session).observations(dataset_id)
+        dataset = session.get(DataSetRow, dataset_id)
+        storage_path = dataset.storage_path
+        dataset.storage_path = dataset.sha256 = dataset.spec_version = None
+        session.add_all(Observation(dataset_id=dataset_id, **obs.model_dump()) for obs in observations)
+        session.commit()
+        dataset_store.remove_dataset_folder(storage_path)
+        return dataset_id
+
+    return move
+
+
+@pytest.fixture
+def moved_from_rows(move_to_rows):
+    """Turn a saved dataset into observation rows, then move it back to files as upgrading does."""
+    from tests.dataset_rows import move_all
+
+    def moved(session, dataset_id):
+        move_to_rows(session, dataset_id)
+        move_all(session)
+        return dataset_id
+
+    return moved
 
 
 @pytest.fixture
@@ -563,6 +645,7 @@ def alert_prediction():
         )
         session.add(prediction)
         session.commit()
+        move_all(session)
         # Setup runs also forecast with the default baseline model.
         seed_builtin_models(SessionWrapper(session=session))
         yield session, prediction

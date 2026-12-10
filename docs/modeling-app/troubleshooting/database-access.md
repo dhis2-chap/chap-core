@@ -30,4 +30,4 @@ docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -
 
 ## Backing up and restoring
 
-For creating and restoring database backups with `pg_dump`, see [Backup Your Database](../upgrading-installation.md#1-backup-your-database-recommended) in the upgrade guide.
+For creating and restoring database backups with `pg_dump`, see [Backup Your Database](../upgrading-installation.md#1-backup-your-database-recommended) in the upgrade guide. A database dump alone is not a full backup: dataset observations are stored as files in the `datasets` volume, which must be backed up together with the database.

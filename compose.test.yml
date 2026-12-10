@@ -16,6 +16,14 @@ services:
       - HAS_WORKER=1
     command: /app/.venv/bin/pytest /app/tests
 
+  # Here chap is the pytest container, which never serves, so the worker must not wait for it
+  worker:
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   #chap_with_r_inla:
   #  # multine command
   #  command: >

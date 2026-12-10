@@ -15,8 +15,10 @@ ENV MPLCONFIGDIR=/tmp
 # Copy uv binary from official source image
 COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /bin/uv
 
-# Create non-root user 'chap' and prepare /app directory
-RUN useradd -m -s /bin/bash chap && \
+# Create non-root user 'chap' and prepare /app directory. The uid and gid match the API image,
+# so both can write the volumes they share
+RUN groupadd --gid 1002 chap && \
+    useradd -m -s /bin/bash --uid 1002 --gid 1002 chap && \
     mkdir -p /app && chown -R chap:chap /app
 
 # Install system dependencies (in one efficient layer)
@@ -72,8 +74,8 @@ RUN chown -R chap:chap /app/logs
 # RUN chown -R chap:chap /app/*
 RUN chown -R chap:chap /pyenv
 # Named volumes copy these on first mount, so the chap user can write to them
-RUN mkdir -p /data/logs /data/uv /data/renv /data/pytensor /data/runs \
-  && chown chap:chap /data/logs /data/uv /data/renv /data/pytensor /data/runs
+RUN mkdir -p /data/logs /data/uv /data/renv /data/pytensor /data/runs /data/datasets \
+  && chown chap:chap /data/logs /data/uv /data/renv /data/pytensor /data/runs /data/datasets
 HEALTHCHECK CMD /app/.venv/bin/celery -A chap_core.rest_api.celery_tasks inspect ping || exit 1
 
 USER chap

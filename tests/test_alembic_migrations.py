@@ -58,6 +58,9 @@ _COLUMNS_ADDED_BY_MIGRATIONS = [
     ("alertpolicy", "no_alert_output_code"),
     ("dataset", "masked_ranges"),
     ("dataset", "target_column"),
+    ("dataset", "storage_path"),
+    ("dataset", "sha256"),
+    ("dataset", "spec_version"),
 ]
 
 # Tables added by alembic migrations (not in the baseline schema).
@@ -666,6 +669,7 @@ def test_target_column_migration_preserves_and_separates_specifications(engine):
         session.flush()
         session.add(Backtest(dataset_id=1, model_id="test", model_db_id=model.id, specification_id=custom.id))
         session.commit()
+    _forget_stored_datasets(engine)
     command.downgrade(cfg, "d6e7f8a3b4c5")
     with engine.connect() as conn:
         assert conn.execute(sa.text("SELECT id FROM backtestspecification ORDER BY id")).scalars().all() == [1, 2]
@@ -690,6 +694,7 @@ def test_prediction_alert_policy_migration_clears_startup_placeholders(engine, a
 
     cfg = _make_alembic_cfg(engine)
     command.stamp(cfg, "head")
+    _forget_stored_datasets(engine)
     command.downgrade(cfg, "e6f7a8b9c0d1")
     with engine.begin() as conn:
         # What the generic startup migration does before Alembic runs.
@@ -748,10 +753,7 @@ def test_alert_policy_output_codes_migration(engine, alert_prediction, generic_m
 
 
 def _start_up(engine, monkeypatch, caplog):
-    """Run startup's schema steps against engine, without seeding models, and return its log messages.
-
-    Alembic's logging config replaces the root handlers, so caplog listens on the module logger.
-    """
+    """Run startup's schema steps against engine, without seeding models, and return its log messages."""
     import logging
 
     from chap_core.database import database, model_template_seed
@@ -818,6 +820,80 @@ def test_startup_still_adds_missing_columns_to_a_database_without_alembic(engine
 
     assert "Adding missing column target_column to table dataset" in messages
     assert _current_revision(engine) == ScriptDirectory.from_config(_make_alembic_cfg(engine)).get_current_head()
+
+
+def _forget_stored_datasets(engine):
+    """Clear storage_path, which the move revision's downgrade refuses to pass while it is set.
+
+    For tests of other revisions' downgrades, whose datasets only come along for the ride.
+    """
+    with engine.begin() as conn:
+        conn.execute(sa.text("UPDATE dataset SET storage_path = NULL"))
+
+
+@pytest.mark.slow
+def test_upgrading_moves_datasets_stored_as_rows_to_files(engine):
+    """A database from before file storage is upgraded with its datasets moved, ids kept and rows deleted."""
+    import pyarrow.parquet as pq
+    from alembic import command
+
+    from chap_core.database import dataset_store
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    SQLModel.metadata.create_all(engine)
+    cfg = _make_alembic_cfg(engine)
+    command.stamp(cfg, "head")
+    command.downgrade(cfg, "b197b5ecfd4a")
+    with engine.begin() as conn:
+        dataset_id = conn.execute(
+            sa.text("INSERT INTO dataset (id, name, covariates) VALUES (41, 'old', '[\"disease_cases\"]') RETURNING id")
+        ).scalar_one()
+        conn.execute(
+            sa.text(
+                "INSERT INTO observation (dataset_id, org_unit, period, feature_name, value) VALUES "
+                "(41, 'A', '202401', 'disease_cases', 1), (41, 'A', '202402', 'disease_cases', NULL)"
+            )
+        )
+
+    command.upgrade(cfg, "head")
+
+    with engine.connect() as conn:
+        storage_path = conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one()
+        assert conn.execute(sa.text("SELECT count(*) FROM observation")).scalar_one() == 0
+        # Truncated, not only deleted: the database gives the rows' space back at the upgrade.
+        assert conn.execute(sa.text("SELECT pg_relation_size('observation')")).scalar_one() == 0
+    assert dataset_id == 41
+    assert pq.read_table(dataset_store.observations_file(storage_path)).to_pylist() == [
+        {"location": "A", "time_period": "202401", "disease_cases": 1.0},
+        {"location": "A", "time_period": "202402", "disease_cases": None},
+    ]
+    # Downgrading past the move would drop storage_path with the rows already gone: it refuses.
+    with pytest.raises(RuntimeError, match="Restore the backup"):
+        command.downgrade(cfg, "b197b5ecfd4a")
+    with engine.connect() as conn:
+        assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "d41e7a9c2b85"
+        assert conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one() == storage_path
+    # The module shares its database; later tests start Chap with another data directory.
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM dataset"))
+
+
+@pytest.mark.slow
+def test_startup_keeps_the_logging_chap_set_up(engine, monkeypatch, caplog):
+    """The migrations must not apply alembic.ini's logging, which would hide what startup logs after them."""
+    import logging
+
+    root = logging.getLogger()
+    level, handlers = root.level, list(root.handlers)
+    monkeypatch.setattr(root, "level", logging.INFO)
+
+    _start_up(engine, monkeypatch, caplog)
+
+    assert root.level == logging.INFO
+    assert root.handlers == handlers
+    monkeypatch.setattr(root, "level", level)
 
 
 # Tables and columns at _GENERIC_SCHEMA_ALEMBIC_REVISION, from the models at the commit that

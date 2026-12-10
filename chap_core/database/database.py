@@ -24,6 +24,7 @@ from ..models import ModelTemplate
 from ..models.configured_model import ConfiguredModel
 from ..models.external_chapkit_model import ExternalChapkitModelTemplate
 from ..services.model_marketplace import RESERVED_CONFIG_KEYS
+from . import dataset_store
 from .dataset_manager import DataSetManager
 from .dataset_tables import DataSet
 from .model_spec_tables import ModelSpecRead
@@ -862,6 +863,7 @@ def _run_alembic_migrations(engine):
 
         # Create Alembic config
         alembic_cfg = Config(str(alembic_ini_path))
+        alembic_cfg.attributes["configure_logger"] = False
 
         # Pass the engine connection to Alembic for programmatic usage
         with engine.connect() as connection:
@@ -943,9 +945,59 @@ def create_db_and_tables():
             from .model_template_seed import seed_configured_models_from_config_dir
 
             seed_configured_models_from_config_dir(session.session)
+            dataset_store.check_writable()
+            check_dataset_folders(DataSetManager(session.session))
+            _report_orphan_dataset_folders(DataSetManager(session.session))
             # seed_example_datasets(session)
     else:
         logger.warning("Engine not set. Tables not created")
+
+
+def check_dataset_folders(manager: DataSetManager) -> None:
+    """Log the datasets whose folder is missing, and refuse to start when every folder is.
+
+    Every folder missing almost always means the data directory is not the one these datasets were
+    written to: a relative ``CHAP_DATA`` read from another folder, or a volume that is not mounted.
+    Serving then would answer every dataset with an error, so Chap stops instead.
+    """
+    stored = manager.stored_paths()
+    missing = dataset_store.missing_folders(stored)
+    if not missing:
+        return
+    root = dataset_store.datasets_dir().resolve()
+    if len(missing) == len(stored):
+        raise RuntimeError(
+            f"None of the {len(stored)} stored datasets has its folder in {root}. "
+            "Check that CHAP_DATA points at the data directory they were written to."
+        )
+    logger.error(
+        "%d of %d stored datasets have no folder in %s and cannot be read: %s",
+        len(missing),
+        len(stored),
+        root,
+        ", ".join(missing),
+    )
+
+
+def _report_orphan_dataset_folders(manager: DataSetManager) -> None:
+    """Log dataset folders that no dataset points at. They are never removed automatically.
+
+    Removing them would delete every stored dataset if the API were started against the wrong
+    database, so an operator checks and removes them by hand.
+    """
+    try:
+        folders = manager.orphan_dataset_folders()
+    except OSError:
+        logger.exception("Could not list the dataset folders")
+        return
+    if folders:
+        logger.warning(
+            "%d dataset folder(s) in %s belong to no dataset in this database and were left in place. "
+            "Check that Chap is connected to the right database before removing them: %s",
+            len(folders),
+            folders[0].parent,
+            ", ".join(folder.name for folder in folders),
+        )
 
 
 def _run_v1_0_17_migrations(conn, engine):

@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import inspect
 from sqlmodel import Session
 
+from tests.dataset_rows import move_all
 from chap_core.assessment.evaluation import Evaluation
 from chap_core.database.database import SessionWrapper
 from chap_core.database.dataset_tables import DataSet, Observation
@@ -21,6 +22,7 @@ def _store(engine, evaluation, observations):
         dataset = DataSet(name="stored", observations=observations)
         session.add(dataset)
         session.commit()
+        move_all(session)
         specification = BacktestSpecification(dataset_id=dataset.id)
         session.add(specification)
         session.commit()

@@ -5,6 +5,7 @@ from typing import get_args
 import pandas as pd
 import pytest
 
+from tests.dataset_rows import move_all
 from chap_core.assessment.thresholds import (
     get_threshold_strategy,
     list_threshold_strategies,
@@ -260,6 +261,7 @@ def test_service_thresholds_match_strategy_on_stored_history(engine, dataset, da
     with Session(engine) as session:
         session.add(dataset)
         session.commit()
+        move_all(session)
         result = compute_thresholds(session, dataset.id, period_ids, params, ["loc_2", "loc_1"])
 
     expected = (
