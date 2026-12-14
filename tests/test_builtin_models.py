@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from sqlmodel import Session, select
@@ -22,6 +24,7 @@ from chap_core.models.builtin import (
     BaselineNotApplicable,
     BuiltinModelTemplate,
     builtin_model,
+    builtin_template_config,
     get_builtin_model,
     get_builtin_models,
 )
@@ -94,6 +97,12 @@ def test_builtin_model_is_seeded_as_baseline(name, engine):
         assert template.role == ModelTemplateRole.baseline
         assert template.source_url == f"builtin:{name}@{get_builtin_model(name).spec.version}"
         assert session.get_configured_model_by_name(name).model_template_id == template.id
+
+
+def test_builtin_template_config_takes_the_author_from_the_spec():
+    spec = replace(get_builtin_model("global_median").spec, author="A", organization="B", contact_email="c@d.e")
+    meta_data = builtin_template_config(spec).meta_data
+    assert (meta_data.author, meta_data.organization, meta_data.contact_email) == ("A", "B", "c@d.e")
 
 
 def test_unregistered_builtin_template_is_archived(engine):
