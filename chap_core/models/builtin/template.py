@@ -17,9 +17,9 @@ def builtin_template_config(spec: BuiltinModelSpec) -> ModelTemplateConfigV2:
         meta_data=ModelTemplateMetaData(
             display_name=spec.display_name,
             description=spec.description,
-            author="CHAP team",
-            organization="HISP Centre, University of Oslo",
-            contact_email="chap@dhis2.org",
+            author=spec.author,
+            organization=spec.organization,
+            contact_email=spec.contact_email,
         ),
     )
 
