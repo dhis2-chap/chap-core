@@ -21,6 +21,7 @@ import xarray as xr
 from packaging.version import Version
 from sqlalchemy import select
 from sqlalchemy.orm import object_session
+from sqlmodel import Session as SQLModelSession
 from sqlmodel import col
 
 from chap_core.api_types import BacktestParams
@@ -37,6 +38,7 @@ from chap_core.assessment.weather_providers import (
     LEGACY_WEATHER_PROVIDER_ID,
 )
 from chap_core.database.base_tables import utc_now
+from chap_core.database.dataset_manager import DataSetManager
 from chap_core.database.dataset_tables import DataSet, Observation, ObservationBase
 from chap_core.database.tables import Backtest, BacktestForecast, BacktestSpecification
 from chap_core.external.ExtendedPredictor import ExtendedPredictor
@@ -986,20 +988,10 @@ class Evaluation:
                 .where(col(BacktestForecast.backtest_id) == backtest.id)
                 .order_by(col(BacktestForecast.id))
             ).all()
-            observations: Sequence = session.execute(
-                select(
-                    col(Observation.org_unit),
-                    col(Observation.period),
-                    col(Observation.value),
-                    col(Observation.feature_name),
-                )
-                .where(
-                    col(Observation.dataset_id) == backtest.dataset_id,
-                    # Population is read too, for incidence-based metrics
-                    col(Observation.feature_name).in_([target_column, "population"]),
-                )
-                .order_by(col(Observation.id))
-            ).all()
+            # Population is read too, for incidence-based metrics
+            observations: Sequence = DataSetManager(cast("SQLModelSession", session)).observations(
+                backtest.dataset_id, feature_names=[target_column, "population"]
+            )
         else:
             # A backtest built in memory, not read from the database.
             forecasts = backtest.forecasts

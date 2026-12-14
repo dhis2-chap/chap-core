@@ -505,6 +505,25 @@ def _calendar_field(start: datetime, end: datetime, delta: relativedelta, name: 
     return np.array([getattr(p.start_timestamp, name) for p in period_range])
 
 
+@functools.lru_cache(maxsize=1024)
+def _pandas_periods(start: datetime, end: datetime, delta: relativedelta) -> pd.Series:
+    """The periods of a range as pandas periods, converted once for each distinct range.
+
+    A dataset converts the range of every location, and those ranges are usually equal.
+    """
+    period_range = PeriodRange(TimeStamp(start), TimeStamp(end), TimeDelta(delta))
+    time_delta = period_range.delta
+    if time_delta == delta_month:
+        return pd.Series([pd.Period(year=p.year, month=p.month, freq="M") for p in period_range])
+    elif time_delta == delta_year:
+        return pd.Series([pd.Period(year=p.year, freq="Y") for p in period_range])
+    elif time_delta == delta_day:
+        return pd.Series([pd.Period(year=p.year, month=p.month, day=p.day, freq="D") for p in period_range])
+    elif time_delta == delta_week:
+        return pd.Series([p.topandas() for p in period_range])
+    raise ValueError(f"Cannot convert period range with time delta {time_delta} to pandas")
+
+
 class PeriodRange(BNPDataClass):
     def __init__(
         self,
@@ -625,16 +644,9 @@ class PeriodRange(BNPDataClass):
         return PeriodRange(start, end, self._time_delta)
 
     def topandas(self):
-        if self._time_delta == delta_month:
-            return pd.Series([pd.Period(year=p.year, month=p.month, freq="M") for p in self])
-        elif self._time_delta == delta_year:
-            return pd.Series([pd.Period(year=p.year, freq="Y") for p in self])
-        elif self._time_delta == delta_day:
-            return pd.Series([pd.Period(year=p.year, month=p.month, day=p.day, freq="D") for p in self])
-        elif self._time_delta == delta_week:
-            return pd.Series([p.topandas() for p in self])
-        else:
-            raise ValueError(f"Cannot convert period range with time delta {self._time_delta} to pandas")
+        return _pandas_periods(
+            self._start_timestamp._date, self._end_timestamp._date, self._time_delta._relative_delta
+        ).copy()
 
     def to_period_index(self):
         return pd.period_range(

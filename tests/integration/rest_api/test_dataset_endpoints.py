@@ -1,5 +1,6 @@
 import io
 import json
+import zipfile
 
 import numpy as np
 import pandas as pd
@@ -311,7 +312,9 @@ def _as_dataset_files(payload: dict) -> dict:
     columns = _as_columns(json.loads(json.dumps(payload)))["providedDataColumns"]
     frame = pd.DataFrame({"location": columns["orgUnit"], "time_period": columns["period"], **columns["values"]})
     metadata = DatasetFileMetadata(
-        dataset=DatasetInfo(name=payload["name"], target_column=payload["targetColumn"]),
+        dataset=DatasetInfo(
+            name=payload["name"], target_column=payload["targetColumn"], masked_ranges=payload.get("maskedRanges") or []
+        ),
         columns={
             source["covariate"]: ColumnInfo(dhis2_data_element=source["dataElementId"])
             for source in payload["dataSources"]
@@ -655,3 +658,58 @@ def test_get_dataset_df_with_nans(override_session, seeded_session):
     assert any(record.get("disease_cases") is None for record in records), (
         "Expected at least one None disease_cases value in the response"
     )
+
+
+def _stored_dataset(dataset_id: int) -> DataSetWithObservations:
+    return DataSetWithObservations.model_validate(client.get(f"/v1/crud/datasets/{dataset_id}").json())
+
+
+def test_dataset_files_export_imports_back_to_the_same_dataset(
+    celery_session_worker, dependency_overrides, dataset_make_request
+):
+    payload = dataset_make_request.model_dump(mode="json", by_alias=True)
+    payload["maskedRanges"] = [{"start": "2021-06", "end": "2021-08", "name": "outage"}]
+    response = client.post("/v1/crud/datasets/files", files=_as_dataset_files(payload))
+    assert response.status_code == 200, response.text
+    original_id = await_result_id(response.json()["id"])
+
+    response = client.get(f"/v1/crud/datasets/{original_id}/files")
+    assert response.status_code == 200, response.text
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        files = {name: (f"{name}.parquet", archive.read(f"{name}.parquet")) for name in ("observations", "locations")}
+    response = client.post("/v1/crud/datasets/files", files=files)
+    assert response.status_code == 200, response.text
+    copy_id = await_result_id(response.json()["id"])
+
+    original, copy = _stored_dataset(original_id), _stored_dataset(copy_id)
+    assert original.masked_ranges
+    for field in ("name", "target_column", "masked_ranges", "data_sources", "covariates", "org_units"):
+        assert getattr(copy, field) == getattr(original, field), field
+
+    def values(dataset):
+        return sorted(
+            (o.org_unit, o.period, o.feature_name, o.value) for o in dataset.observations if o.value is not None
+        )
+
+    assert values(copy) == values(original)
+
+
+def test_get_dataset_files(override_session, seeded_session):
+    dataset_id = seeded_session.exec(select(DataSet)).first().id
+    response = client.get(f"/v1/crud/datasets/{dataset_id}/files")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/zip"
+    assert f"filename=dataset_{dataset_id}_parquet.zip" in response.headers["Content-Disposition"]
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert sorted(archive.namelist()) == ["locations.parquet", "observations.parquet"]
+
+
+def test_get_dataset_files_rejects_an_unknown_format(override_session, seeded_session):
+    dataset_id = seeded_session.exec(select(DataSet)).first().id
+    response = client.get(f"/v1/crud/datasets/{dataset_id}/files?format=csv")
+    assert response.status_code == 422, response.text
+
+
+def test_get_dataset_files_unknown_id_returns_404(clean_engine, dependency_overrides):
+    response = client.get("/v1/crud/datasets/999999/files")
+    assert response.status_code == 404, response.text
