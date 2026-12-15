@@ -81,7 +81,7 @@ class RequestV1(BaseModel):
 class RequestV2(RequestV1):
     """V2 request body: a v1 request plus an explicit estimator id."""
 
-    estimator_id: str = Field(default="chap_ewars_monthly", description="Configured-model name to run.")
+    estimator_id: str = Field(default="naive_model", description="Configured-model name to run.")
 
 
 class PredictionRequest(RequestV2):

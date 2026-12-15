@@ -702,10 +702,8 @@ class SessionWrapper:
         source_url = template_db.source_url
         if not source_url:
             raise ValueError(f"Model template {template_db.id} has no source URL")
-        # TODO: seems hacky, how to fix?
-        ignore_env = template_db.name.startswith("chap_ewars") or template_db.name == "ewars_template"
         logger.info(f"Loading model template from {source_url}")
-        template = ModelTemplate.from_directory_or_github_url(source_url, ignore_env=ignore_env)
+        template = ModelTemplate.from_directory_or_github_url(source_url)
         # Built-in models have fixed names and versions.
         # Git models can override both, but use a pinned commit.
         if check_identity and source_url.startswith(BUILTIN_SOURCE_PREFIX):

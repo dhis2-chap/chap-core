@@ -1,8 +1,9 @@
 import logging
+from collections.abc import Collection
 from typing import cast
 
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import col, select
+from sqlmodel import col, or_, select
 
 from chap_core.exceptions import ModelTemplateRevisionConflict
 from chap_core.model_spec import PeriodType
@@ -137,11 +138,40 @@ def seed_builtin_models(wrapper: SessionWrapper) -> None:
     wrapper.session.commit()
 
 
+# These ran in the worker's own R-INLA, which the worker image no longer has.
+RETIRED_GIT_TEMPLATE_URLS = (
+    "https://github.com/dhis2-chap/chap_auto_ewars",
+    "https://github.com/dhis2-chap/chap_auto_ewars_weekly",
+    "https://github.com/dhis2-chap/ewars_template",
+)
+
+
+def archive_retired_git_templates(wrapper: SessionWrapper, configured_urls: Collection[str] = ()) -> None:
+    """Archive the retired templates in a database that was seeded while they were still configured.
+
+    They are matched on the repository they were seeded from, so a template that reuses
+    one of their names from another source is left alone. A repository in ``configured_urls``
+    is one the deployment still lists in its own config, so its templates are kept.
+    """
+    urls = [url for url in RETIRED_GIT_TEMPLATE_URLS if url not in configured_urls]
+    if not urls:
+        return
+    retired = wrapper.session.exec(
+        select(ModelTemplateDB).where(
+            col(ModelTemplateDB.archived).is_(False),
+            or_(*(col(ModelTemplateDB.source_url).startswith(f"{url}@") for url in urls)),
+        )
+    ).all()
+    for template in retired:
+        wrapper.archive_model_template(cast("int", template.id))
+
+
 def seed_configured_models_from_config_dir(
     session, directory=get_config_path() / "configured_models", skip_chapkit_models=False
 ):
     wrapper = SessionWrapper(session=session)
     configured_models = parse_local_model_config_from_directory(directory)
+    archive_retired_git_templates(wrapper, {config.url.removesuffix("/") for config in configured_models})
     for config in configured_models:
         if config.uses_chapkit:
             if skip_chapkit_models:
