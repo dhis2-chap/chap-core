@@ -1,28 +1,34 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 
 from chap_core.database.model_templates_and_config_tables import ModelTemplateRole
 from chap_core.datatypes import Samples
 from chap_core.i18n import N_
-from chap_core.models.builtin.empirical import even_samples, period_of_year, periods_per_year
+from chap_core.models.builtin.empirical import even_samples, period_of_year, periods_per_year, trailing_mean
 from chap_core.models.builtin.registry import BaselineNotApplicable, BuiltinModel, BuiltinModelSpec, builtin_model
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
 
 
 @dataclass(frozen=True)
 class SeasonalShifts:
-    """Ratios ``(y_t + 1) / (y_{t-h} + 1)`` by horizon ``h`` and the period of year of ``t``."""
+    """Ratios ``(y_t + 1) / (m_{t-h} + 1)`` by horizon ``h`` and the period of year of ``t``.
+
+    ``m`` is the mean of the ``window`` periods ending at an observed one (see
+    ``trailing_mean``), which is ``y`` itself for a window of 1.
+    """
 
     by_horizon: dict[int, dict[int, np.ndarray]]
 
     @classmethod
-    def from_cases(cls, cases: np.ndarray, seasons: np.ndarray, max_horizon: int) -> "SeasonalShifts":
+    def from_cases(cls, cases: np.ndarray, seasons: np.ndarray, max_horizon: int, window: int = 1) -> "SeasonalShifts":
+        level = trailing_mean(cases, window)
         by_horizon = {}
         for horizon in range(1, min(max_horizon, len(cases) - 1) + 1):
-            ratios = (cases[horizon:] + 1) / (cases[:-horizon] + 1)
+            ratios = (cases[horizon:] + 1) / (level[:-horizon] + 1)
             target_seasons = seasons[horizon:]
             finite = np.isfinite(ratios)
             by_horizon[horizon] = {
@@ -94,6 +100,8 @@ class SeasonalShiftPersistence(BuiltinModel):
         version="2",
         role=ModelTemplateRole.baseline,
     )
+    # The number of periods whose mean is persisted. Changing it changes the output, so it needs a new version.
+    window: ClassVar[int] = 1
 
     def train(self, data: DataSet) -> None:
         max_horizon = periods_per_year(data.period_range)
@@ -102,6 +110,7 @@ class SeasonalShiftPersistence(BuiltinModel):
                 np.asarray(location_data.disease_cases, dtype=float),
                 period_of_year(location_data.time_period),
                 max_horizon,
+                self.window,
             )
             for location, location_data in data.items()
         }
@@ -127,15 +136,44 @@ class SeasonalShiftPersistence(BuiltinModel):
     def predict(self, historic_data: DataSet, future_data: DataSet) -> DataSet:
         forecasts = {}
         for location, location_data in future_data.items():
-            cases = np.asarray(historic_data[location].disease_cases, dtype=float)
-            observed = np.flatnonzero(np.isfinite(cases))
+            level = trailing_mean(np.asarray(historic_data[location].disease_cases, dtype=float), self.window)
+            observed = np.flatnonzero(np.isfinite(level))
             if len(observed) == 0:
                 raise BaselineNotApplicable(f"No observed disease_cases for location {location!r} in the historic data")
-            last_value = cases[observed[-1]]
-            periods_since_last = len(cases) - observed[-1]
+            last_value = level[observed[-1]]
+            periods_since_last = len(level) - observed[-1]
             rows = [
                 np.maximum((last_value + 1) * even_samples(self._ratios(location, season, horizon)) - 1, 0)
                 for horizon, season in enumerate(period_of_year(location_data.time_period), start=periods_since_last)
             ]
             forecasts[location] = Samples(location_data.time_period, np.array(rows))  # type: ignore[call-arg]
         return DataSet(forecasts)
+
+
+@builtin_model()
+class SeasonalShiftRecentMean(SeasonalShiftPersistence):
+    """Forecasts the mean of the last three periods, scaled by how cases changed from such a mean in earlier years.
+
+    As ``SeasonalShiftPersistence``, with the last observed value replaced by the mean ``m``
+    of the three periods ending at the last observed one, both in the forecast and in the
+    ratios ``r = (y_t + 1) / (m_{t-h} + 1)`` it is scaled by. The ratios are taken from the
+    same kind of mean, so they also cover the seasonal change within the three periods.
+
+    A missing value among the three periods is left out of the mean, and a history shorter
+    than three periods uses the periods it has, so one observed value is enough.
+
+    The mean of three periods is the idea of ``RecentMean``, from the R model
+    https://github.com/chap-models/mean by Harsha Chamara Hewage.
+    """
+
+    spec = BuiltinModelSpec(
+        name="seasonal_shift_recent_mean",
+        display_name="Seasonal shift recent mean",
+        description=N_(
+            "Baseline that forecasts the mean of the last three periods for the same location, scaled by "
+            "how cases changed over the same horizon and time of year in the training data."
+        ),
+        version="1",
+        role=ModelTemplateRole.baseline,
+    )
+    window = 3

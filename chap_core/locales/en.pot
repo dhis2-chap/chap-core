@@ -53,6 +53,20 @@ msgid ""
 "training data."
 msgstr ""
 
+#: models/builtin/seasonal_shift_persistence.py
+msgid ""
+"Baseline that forecasts the mean of the last three periods for the same "
+"location, scaled by how cases changed over the same horizon and time of "
+"year in the training data."
+msgstr ""
+
+#: models/builtin/persistence.py
+msgid ""
+"Baseline that forecasts the mean of the last three periods for the same "
+"location, with a spread from how cases changed over the same horizon in "
+"the training data."
+msgstr ""
+
 #: models/builtin/seasonal_median.py
 msgid ""
 "Baseline that uses all observed values for the same location and month or"
