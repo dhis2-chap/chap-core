@@ -1,6 +1,8 @@
 from chap_core.assessment.metrics.mae import MAEMetric
 from chap_core.database.tables import MonitoringSource
-from chap_core.services.prediction_monitoring_service import comparison_over_time
+import pytest
+
+from chap_core.services.prediction_monitoring_service import comparison_over_time, require_same_forecast_cells
 
 
 def test_comparison_over_time_gives_one_point_per_run(flat_observations, flat_forecasts):
@@ -32,3 +34,12 @@ def test_comparison_over_time_without_baseline_forecasts_has_no_points(flat_obse
     )
 
     assert points == []
+
+
+def test_require_same_forecast_cells_accepts_the_same_cells(flat_forecasts, flat_forecasts_multiple_samples):
+    require_same_forecast_cells(flat_forecasts_multiple_samples, flat_forecasts)
+
+
+def test_require_same_forecast_cells_rejects_missing_model_cells(flat_forecasts):
+    with pytest.raises(ValueError, match="0 cells only in the model's, 2 only in the baseline's"):
+        require_same_forecast_cells(flat_forecasts[flat_forecasts.location == "loc1"], flat_forecasts)

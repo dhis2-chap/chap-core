@@ -110,6 +110,24 @@ def _forecast_keys(forecasts: pd.DataFrame) -> pd.Series:
     )
 
 
+def require_same_forecast_cells(forecasts: pd.DataFrame, baseline_forecasts: pd.DataFrame) -> None:
+    """Raise ``ValueError`` unless the model and the baseline forecast the same cells.
+
+    ``compare_aggregated_metrics`` compares the aggregate metrics stored on each backtest,
+    each computed on all of that backtest's own cells, so the comparison is only valid
+    when the two backtests forecast the same location, period and horizon cells. Backtests
+    on the same specification always should.
+    """
+    model_cells = set(_forecast_keys(forecasts))
+    baseline_cells = set(_forecast_keys(baseline_forecasts))
+    if model_cells != baseline_cells:
+        raise ValueError(
+            "The model and baseline backtests forecast different cells, so their aggregate metrics cannot be "
+            f"compared: {len(model_cells - baseline_cells)} cells only in the model's, "
+            f"{len(baseline_cells - model_cells)} only in the baseline's"
+        )
+
+
 def _score(metric: Metric, observed: pa.typing.DataFrame[FlatObserved], forecasts: pd.DataFrame) -> float:
     return float(metric.get_global_metric(observed, FlatForecasts.validate(forecasts)).metric.iloc[0])
 
@@ -197,6 +215,7 @@ def get_prediction_setup_monitoring(
         PredictionSetupNotFoundError: setup does not exist.
         InvalidMetricError: metric is unknown, has no comparison, or is not applicable to the observed data.
         InvalidBaselineError: no live baseline model has that name.
+        ValueError: the setup's backtest and the baseline's backtest forecast different cells.
     """
     setup = session.get(PredictionSetup, setup_id)
     if setup is None:
@@ -221,13 +240,15 @@ def get_prediction_setup_monitoring(
     evaluation_points: list[MonitoringPoint] = []
     evaluation_value = None
     if baseline_backtest is not None:
+        baseline_forecasts = Evaluation.from_backtest(baseline_backtest).to_flat().forecasts
         evaluation_points = comparison_over_time(
             metric,
             evaluation.observations,
             evaluation.forecasts,
-            Evaluation.from_backtest(baseline_backtest).to_flat().forecasts,
+            baseline_forecasts,
             MonitoringSource.evaluation,
         )
+        require_same_forecast_cells(evaluation.forecasts, baseline_forecasts)
         evaluation_value = compare_aggregated_metrics(
             setup.backtest.aggregate_metrics, baseline_backtest.aggregate_metrics
         ).get(metric_id)
