@@ -10,6 +10,7 @@ from chap_core.assessment.metrics.base import (
     MetricSpec,
     OptimizationDirection,
     ProbabilisticMetric,
+    log1p_samples,
 )
 from chap_core.i18n import N_
 
@@ -107,7 +108,7 @@ class CRPSLog1pMetric(ProbabilisticMetric):
 
     Applies log1p to both forecast samples and observations before computing
     CRPS. This reduces the influence of large values and makes the metric
-    more sensitive to relative errors.
+    more sensitive to relative errors. Negative forecast samples count as 0.
     """
 
     spec = MetricSpec(
@@ -122,7 +123,7 @@ class CRPSLog1pMetric(ProbabilisticMetric):
 
     def compute_sample_metric(self, samples: np.ndarray, observed: float) -> float:
         """Compute CRPS on log1p-transformed values."""
-        return _crps_sample(np.log1p(samples), float(np.log1p(observed)))
+        return _crps_sample(log1p_samples(samples), float(np.log1p(observed)))
 
     def compute_sample_metric_rows(self, samples: np.ndarray, observed: np.ndarray) -> np.ndarray:
-        return crps_rows(np.log1p(observed), np.log1p(samples))
+        return crps_rows(np.log1p(observed), log1p_samples(samples))

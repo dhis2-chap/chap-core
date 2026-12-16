@@ -20,10 +20,11 @@ class Objective:
         eval_output_dir: Path | None = None,
     ):
         from chap_core.assessment.metrics import get_optimization_direction
+        from chap_core.database.settings import default_settings
 
         self.model_template = model_template
         self.backtest_params = backtest_params
-        self.metric = metric or "rmse"
+        self.metric = metric or default_settings().hpo_metric()
         self.direction = get_optimization_direction(self.metric)
         self.historical_context_years = historical_context_years
         self.eval_output_dir = eval_output_dir

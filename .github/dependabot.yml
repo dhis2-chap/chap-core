@@ -26,6 +26,10 @@ updates:
       # which needs code changes and a Postgres migration (CLIM-1245).
       - dependency-name: "sqlmodel"
         versions: [">=0.0.44"]
+      # celery 5.7.0 pins python-dateutil==2.9.0.post0, so a newer dateutil makes
+      # uv downgrade celery. Remove this when celery allows dateutil 3 or later.
+      - dependency-name: "python-dateutil"
+        versions: [">=3"]
   - package-ecosystem: "docker"
     directories:
       - "/"

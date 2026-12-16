@@ -546,6 +546,20 @@ def test_crps_matches_pairwise_definition(samples, observed):
     assert score == pytest.approx(_reference_crps_pairwise(samples, observed))
 
 
+@pytest.mark.parametrize("metric_cls", [CRPSLog1pMetric, WinklerScore10_90Log1pMetric, WinklerScore25_75Log1pMetric])
+def test_log1p_metrics_count_negative_samples_as_zero(metric_cls, caplog):
+    """A sample at -1 or below has no log1p, so negative samples are scored as 0, with a warning, instead of giving NaN."""
+    samples = np.array([[-3.0, -1.0, -0.5, 2.0, 5.0], [1.0, 2.0, 3.0, 4.0, 5.0]])
+    observed = np.array([2.0, 3.0])
+    metric = metric_cls()
+
+    scores = metric.compute_cell_metrics(samples, observed)
+
+    np.testing.assert_allclose(scores, metric.compute_cell_metrics(np.clip(samples, 0.0, None), observed))
+    assert metric.compute_sample_metric(samples[0], 2.0) == pytest.approx(scores[0])
+    assert "3/10 forecast samples were negative" in caplog.text
+
+
 @pytest.mark.parametrize("samples,observed", _crps_oracle_cases())
 def test_crps_log1p_matches_pairwise_definition_on_log_inputs(samples, observed):
     """CRPS (log1p) must equal the pairwise definition applied to log1p-transformed inputs."""

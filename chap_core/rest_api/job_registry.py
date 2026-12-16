@@ -61,6 +61,8 @@ def resolve_job(func_name: str, args: tuple, kwargs: dict[str, Any]) -> tuple[Ca
     func = JOB_FUNCTIONS.get(func_name)
     if func is None:
         raise ValueError(f"Unknown job function {func_name!r}")
+    # Jobs queued before the job functions dropped worker_config still carry it. Remove after one release.
+    kwargs = {key: value for key, value in kwargs.items() if key != "worker_config"}
     bound = inspect.signature(func).bind_partial(*args, **kwargs)
     hints = get_type_hints(func)
     for name, value in bound.arguments.items():

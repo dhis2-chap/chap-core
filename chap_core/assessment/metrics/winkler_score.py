@@ -20,6 +20,7 @@ from chap_core.assessment.metrics.base import (
     MetricSpec,
     OptimizationDirection,
     ProbabilisticMetric,
+    log1p_samples,
 )
 from chap_core.i18n import N_
 
@@ -102,7 +103,7 @@ class WinklerScoreLog1pMetric(ProbabilisticMetric):
     Base class for Winkler score on log1p-transformed values.
 
     Applies log1p to both forecast samples and observations before computing
-    the Winkler score. Not registered directly.
+    the Winkler score. Negative forecast samples count as 0. Not registered directly.
     """
 
     low_percentile: int
@@ -110,7 +111,7 @@ class WinklerScoreLog1pMetric(ProbabilisticMetric):
 
     def compute_sample_metric(self, samples: np.ndarray, observed: float) -> float:
         """Compute Winkler score on log1p-transformed values."""
-        log_samples = np.log1p(samples)
+        log_samples = log1p_samples(samples)
         log_observed = np.log1p(observed)
         low, high = np.percentile(log_samples, [self.low_percentile, self.high_percentile])
         alpha = 1.0 - (self.high_percentile - self.low_percentile) / 100.0
@@ -124,7 +125,7 @@ class WinklerScoreLog1pMetric(ProbabilisticMetric):
             return float(interval_width)
 
     def compute_sample_metric_rows(self, samples: np.ndarray, observed: np.ndarray) -> np.ndarray:
-        return _winkler_rows(np.log1p(samples), np.log1p(observed), self.low_percentile, self.high_percentile)
+        return _winkler_rows(log1p_samples(samples), np.log1p(observed), self.low_percentile, self.high_percentile)
 
 
 @metric()

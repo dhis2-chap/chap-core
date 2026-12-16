@@ -16,8 +16,9 @@ metadata is translated during response serialization; stored values, model
 versions, IDs, configuration names and scores stay unchanged. Text supplied by
 external models is translated only when the catalog contains its exact source
 string. User data, error messages and worker logs are not translated. CLI
-commands and workers default to English. French translations are tracked in
-[CLIM-1895](https://dhis2.atlassian.net/browse/CLIM-1895).
+commands and workers default to English. Chap ships French (`fr`) and Portuguese
+(`pt`) catalogs. The `pt` catalog is European Portuguese, like the Modeling App's;
+`pt_BR` users get it through the base-language fallback.
 
 ## Adding strings
 
@@ -53,4 +54,4 @@ PO files by hand with `tx pull --branch master`.
 The Modeling App must explicitly send the DHIS2 user's UI language, and the DHIS2
 route must forward `Accept-Language`. Verify this through the deployed route as
 well as directly against Chap; the browser's preferred language can differ from
-the DHIS2 setting. Until a translated catalog is merged, responses remain English.
+the DHIS2 setting.

@@ -20,6 +20,7 @@ from chap_core.assessment.metric_plots import get_metric_plots_registry, list_me
 from chap_core.assessment.metrics import available_metrics
 from chap_core.auth.permissions import Permission
 from chap_core.database.base_tables import DBModel
+from chap_core.database.dataset_manager import DataSetManager
 from chap_core.database.dataset_tables import DataSet
 from chap_core.database.settings import SettingsManager
 from chap_core.database.tables import Backtest
@@ -181,7 +182,7 @@ def generate_data_plots(visualization_name: str, dataset_id: int, session: Sessi
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
-    chart = create_plot_from_dataset(visualization_name, dataset)
+    chart = create_plot_from_dataset(visualization_name, dataset, DataSetManager(session).observations(dataset_id))
     return JSONResponse(chart)
 
 
