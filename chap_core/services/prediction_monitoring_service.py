@@ -23,7 +23,7 @@ import pandas as pd
 from sqlmodel import col, select
 
 from chap_core.assessment.evaluation import Evaluation
-from chap_core.assessment.flat_representations import FlatForecasts, FlatObserved, horizon_diff
+from chap_core.assessment.flat_representations import FlatForecasts, FlatObserved, horizon_diff, origin_periods
 from chap_core.assessment.metrics import compare_aggregated_metrics, get_comparison_description, get_metric
 from chap_core.database.database import SessionWrapper
 from chap_core.database.settings import SettingsManager
@@ -39,7 +39,6 @@ from chap_core.database.tables import (
     SpecificationBaselineStatus,
 )
 from chap_core.services.prediction_setup_service import PredictionSetupNotFoundError
-from chap_core.time_period import TimePeriod
 
 if TYPE_CHECKING:
     import pandera.pandas as pa
@@ -88,18 +87,6 @@ def flat_setup_observations(observations: list[PredictionSetupObservation]) -> p
             for obs in observations
         ],
         columns=["location", "time_period", "disease_cases"],
-    )
-
-
-def origin_periods(forecasts: pd.DataFrame) -> pd.Series:
-    """The last period each forecast row's run had data for: its target period minus its horizon."""
-    origins = {
-        (period, horizon): (TimePeriod.parse(period) - horizon * TimePeriod.parse(period).time_delta).id
-        for period, horizon in forecasts[["time_period", "horizon_distance"]].drop_duplicates().itertuples(index=False)
-    }
-    return pd.Series(
-        [origins[key] for key in zip(forecasts.time_period, forecasts.horizon_distance, strict=True)],
-        index=forecasts.index,
     )
 
 
