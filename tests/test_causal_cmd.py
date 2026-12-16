@@ -211,3 +211,20 @@ def test_causal_cmd_cf_start_period_integration(tmp_path):
     assert output_file.exists(), "Original predictions NetCDF not created"
     cf_output = tmp_path / "causal_out_cf.nc"
     assert cf_output.exists(), "Counterfactual predictions NetCDF not created"
+
+
+def test_validation_no_differences_across_integer_and_decimal_columns(tmp_path, make_test_df):
+    original = make_test_df(["A"], ["2022-01", "2022-02"])
+    original["rainfall"] = [1, 2]
+    cf = original.astype({"rainfall": float})
+    original_csv, cf_csv = _write_csvs(tmp_path, original, cf)
+    with pytest.raises(ValueError, match="No differences"):
+        _call_causal_cmd(tmp_path, original_csv, cf_csv)
+
+
+def test_validation_compares_text_counterfactual_columns(tmp_path, make_test_df):
+    original = make_test_df(["A"], ["2022-01", "2022-02"])
+    original["intervention"] = ["no", "no"]
+    original_csv, cf_csv = _write_csvs(tmp_path, original, original.copy())
+    with pytest.raises(ValueError, match="No differences"):
+        _call_causal_cmd(tmp_path, original_csv, cf_csv, columns=["intervention"])

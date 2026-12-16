@@ -56,6 +56,10 @@ class DatasetFileError(ValueError):
     """A dataset file that cannot be read or does not follow the file format."""
 
 
+class DatasetFileTooLargeError(DatasetFileError):
+    """A dataset file over one of the size limits (``MAX_FILE_BYTES``, ``MAX_ROWS``, ``MAX_DECODED_BYTES``)."""
+
+
 class ColumnInfo(BaseModel):
     """What one observation column holds."""
 
@@ -150,10 +154,12 @@ def _parquet_table(data: bytes, what: str) -> pa.Table:
         parquet = pq.ParquetFile(pa.BufferReader(data))
         footer = parquet.metadata
         if footer.num_rows > MAX_ROWS:
-            raise DatasetFileError(f"{what} has {footer.num_rows} rows; at most {MAX_ROWS} are accepted")
+            raise DatasetFileTooLargeError(f"{what} has {footer.num_rows} rows; at most {MAX_ROWS} are accepted")
         decoded = sum(footer.row_group(i).total_byte_size for i in range(footer.num_row_groups))
         if decoded > MAX_DECODED_BYTES:
-            raise DatasetFileError(f"{what} decodes to {decoded} bytes; at most {MAX_DECODED_BYTES} are accepted")
+            raise DatasetFileTooLargeError(
+                f"{what} decodes to {decoded} bytes; at most {MAX_DECODED_BYTES} are accepted"
+            )
         text = [
             field.name
             for field in parquet.schema_arrow
@@ -167,7 +173,7 @@ def _parquet_table(data: bytes, what: str) -> pa.Table:
         raise DatasetFileError(f"{what} is not a readable Parquet file: {e}") from e
     expanded = _expanded_bytes(table)
     if expanded > MAX_DECODED_BYTES:
-        raise DatasetFileError(
+        raise DatasetFileTooLargeError(
             f"{what} decodes to {expanded} bytes in memory; at most {MAX_DECODED_BYTES} are accepted"
         )
     # Within the limit, so expand the text columns back to plain ones, as the rest of the import expects.

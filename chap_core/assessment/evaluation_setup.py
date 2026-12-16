@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from chap_core.api_types import BacktestParams
 from chap_core.assessment.target_mask import check_mask_outside_evaluation_window
+from chap_core.datatypes import create_tsdataclass
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
 
 if TYPE_CHECKING:
@@ -24,6 +25,23 @@ def check_target_column(dataset: DataSet, column: str) -> None:
     """Raise if the dataset has no `column` to use as the target."""
     if column not in dataset.field_names():
         raise ValueError(f"Dataset has no target column {column!r}")
+
+
+def use_as_disease_cases(dataset: DataSet, column: str) -> DataSet:
+    """Expose `column` as `disease_cases` for models and scoring, dropping the original one."""
+    if column == DEFAULT_TARGET_COLUMN:
+        return dataset
+    fields = {name: name for name in dataset.field_names() if name not in (column, DEFAULT_TARGET_COLUMN)}
+    fields[DEFAULT_TARGET_COLUMN] = column
+    data_class = create_tsdataclass(list(fields))
+    return DataSet(
+        {
+            location: data_class(data.time_period, **{new: getattr(data, old) for new, old in fields.items()})
+            for location, data in dataset.items()
+        },
+        polygons=dataset.polygons,
+        metadata=dataset.metadata,
+    )
 
 
 def validate_and_filter_dataset_for_evaluation(
