@@ -135,6 +135,7 @@ nav:
       - CLI:
           - Overview: chap-cli/index.md
           - Chap Projects: chap-cli/projects.md
+          - Benchmarks: chap-cli/benchmarks.md
 
           - eval Reference: chap-cli/eval-reference.md
           - report Reference: chap-cli/report-reference.md

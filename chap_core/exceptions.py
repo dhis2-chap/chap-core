@@ -95,3 +95,10 @@ class ChapProjectError(ValueError):
 
     The CLI prints its message instead of a traceback.
     """
+
+
+class ChapBenchmarkError(ValueError):
+    """A problem with a benchmark directory, such as a dataset that changed after the benchmark was created.
+
+    The CLI prints its message instead of a traceback.
+    """
