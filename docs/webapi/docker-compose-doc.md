@@ -40,7 +40,7 @@ The repository ships several compose files. `compose.yml` and `compose.ghcr.yml`
 | `compose.chapkit.yml` | overlay | Includes `compose.ewars.yml`. Kept for development only; see below. |
 | `compose.ewars.yml` | overlay | Starts the EWARS chapkit service directly. The service registers a model template but gets no configurations, so it cannot be run. Deployments install EWARS with `chap-admin` instead, and must not use both. |
 | `compose.override.yml.example` | overlay template | Optional extra services (`chtorch`, `ewars_plus`). Copy to `compose.override.yml`. Compose merges that file automatically **only** when no `-f` flag is used; with any `-f` flag you must list it explicitly, last. |
-| `compose.dev.yml` | overlay | Bind-mounts local source into `chap`, builds the worker from `Dockerfile.inla`, and exposes the postgres port on the host. |
+| `compose.dev.yml` | overlay | Bind-mounts local source into `chap`, builds the worker from `Dockerfile.worker`, and exposes the postgres port on the host. |
 | `compose.test.yml` | overlay | One-shot pytest container. |
 | `compose.integration.test.yml` | overlay | Frontend emulator running the end-to-end database flow. |
 | `compose.r-model.integration.test.yml` | overlay | End-to-end flow for an R-based model. |

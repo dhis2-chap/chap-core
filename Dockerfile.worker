@@ -1,5 +1,5 @@
-# Start from the existing worker image that has INLA and other dependencies
-FROM ghcr.io/dhis2-chap/chap-worker-with-inla@sha256:634bb3e61e66f9c1c2d499c495d294cd5f287078ae7b54629114066f8ec75aab
+# The same slim Python base as Dockerfile, plus R for models that run in the worker's own R
+FROM ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim@sha256:9e39bc6371dd6bbbff46f98f7228ad4aa0ba50a4082055908b4344f205c49e00
 
 # Compile Python bytecode for faster startup (.venv only)
 ENV UV_COMPILE_BYTECODE=1
@@ -10,10 +10,19 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV MPLCONFIGDIR=/tmp
 ENV PATH="/app/.venv/bin:$PATH"
 
-# Bring in uv from the official image, consistent with Dockerfile and Dockerfile.inla
-COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /bin/uv
+ARG GIT_REVISION=""
+ENV GIT_REVISION=${GIT_REVISION}
 
-USER root
+# R and the tidyverse come from Debian packages, so every model that runs in the worker's R
+# shares these versions. A model that needs other packages or INLA runs as a chapkit service.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt update && apt upgrade -y && \
+    apt install -y --no-install-recommends git curl r-base-core r-cran-tidyverse && \
+    apt clean && rm -rf /var/lib/apt/lists/* && \
+\
+    useradd --create-home --shell /bin/bash chap
+
 WORKDIR /app
 
 # Copy chap-core source files
@@ -23,7 +32,6 @@ COPY --chown=chap:chap ./config ./config
 COPY --chown=chap:chap ./alembic.ini ./alembic.ini
 COPY --chown=chap:chap ./alembic ./alembic
 
-# Install chap-core dependencies in the existing virtual environment
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev && \
     python -m compileall -q chap_core/
@@ -37,5 +45,4 @@ HEALTHCHECK CMD /app/.venv/bin/celery -A chap_core.rest_api.celery_tasks inspect
 
 USER chap
 
-# Keep the same command from the original worker image
 CMD ["/app/.venv/bin/celery", "-A", "chap_core.rest_api.celery_tasks", "worker", "--loglevel=info"]

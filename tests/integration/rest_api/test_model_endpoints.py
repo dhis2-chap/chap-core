@@ -40,13 +40,13 @@ def test_list_configured_models(celery_session_worker, dependency_overrides):
         """Check these here to make sure camelCase in response"""
         assert attr_name in response.json()[0], response.json()[0].keys()
     models = [ModelSpecRead.model_validate(m) for m in response.json()]
-    assert "chap_ewars_monthly" in (m.name for m in models)
-    ewars_model = next(m for m in models if m.name == "chap_ewars_monthly")
-    assert "population" in (f.name for f in ewars_model.covariates)
-    assert ewars_model.source_url is not None
-    assert ewars_model.source_url.startswith("https:/")
-    assert ewars_model.version
-    assert isinstance(ewars_model.additional_continuous_covariates, list)
+    assert "auto_regressive_monthly" in (m.name for m in models)
+    git_model = next(m for m in models if m.name == "auto_regressive_monthly")
+    assert "population" in (f.name for f in git_model.covariates)
+    assert git_model.source_url is not None
+    assert git_model.source_url.startswith("https:/")
+    assert git_model.version
+    assert isinstance(git_model.additional_continuous_covariates, list)
 
 
 def test_list_model_templates(dependency_overrides, french_catalog, clean_engine):
@@ -61,9 +61,9 @@ def test_list_model_templates(dependency_overrides, french_catalog, clean_engine
         """Check these here to make sure camelCase in response"""
         assert attr_name in response.json()[0], response.json()[0].keys()
     models = [ModelTemplateRead.model_validate(m) for m in response.json()]
-    assert "chap_ewars_monthly" in (m.name for m in models)
-    ewars_model = next(m for m in models if m.name == "chap_ewars_monthly")
-    assert "population" in [f for f in ewars_model.required_covariates], ewars_model.required_covariates
+    assert "auto_regressive_monthly" in (m.name for m in models)
+    git_model = next(m for m in models if m.name == "auto_regressive_monthly")
+    assert "population" in [f for f in git_model.required_covariates], git_model.required_covariates
 
     english = next(m for m in response.json() if m["name"] == "global_median")
     headers = {"Accept-Language": "fr"}
@@ -91,14 +91,14 @@ def test_add_configured_model_flow(celery_session_worker, dependency_overrides):
     for m in content:
         logger.info(m)
 
-    model = next(m for m in content if m["name"] == "ewars_template")
+    model = next(m for m in content if m["name"] == "auto_regressive_monthly_v2")
     template_id = model["id"]
     print(template_id)
     config = ModelConfigurationCreate(
         name="testing",
         model_template_id=template_id,
         additional_continuous_covariates=["rainfall"],
-        user_option_values=dict(precision=2.0, n_lags=3),
+        user_option_values=dict(learning_rate=0.01, n_iter=3),
     )
 
     response = client.post("/v1/crud/configured-models", json=config.model_dump())
@@ -125,7 +125,7 @@ def test_add_configured_model_without_user_option_values(dependency_overrides):
 
 def test_get_configured_model_info(celery_session_worker, dependency_overrides):
     configured = get_content("/v1/crud/configured-models")
-    default = next(m for m in configured if m["name"] == "chap_ewars_monthly")
+    default = next(m for m in configured if m["name"] == "auto_regressive_monthly")
 
     response = client.get(f"/v1/crud/configured-models/{default['id']}")
     assert response.status_code == 200, response.json()
@@ -133,25 +133,30 @@ def test_get_configured_model_info(celery_session_worker, dependency_overrides):
     for key in ("id", "name", "displayName", "modelTemplateId", "modelTemplate"):
         assert key in body, body.keys()
     info = ConfiguredModelInfoRead.model_validate(body)
-    assert info.name == "chap_ewars_monthly"
+    assert info.name == "auto_regressive_monthly"
 
     missing = client.get("/v1/crud/configured-models/999999")
     assert missing.status_code == 404, missing.json()
 
 
-def _ewars_template_id():
-    return next(m for m in get_content("/v1/crud/model-templates") if m["name"] == "ewars_template")["id"]
+def _template_with_options_id():
+    templates = get_content("/v1/crud/model-templates")
+    return next(m for m in templates if m["name"] == "auto_regressive_monthly_v2")["id"]
 
 
 def test_add_configured_model_with_unknown_option_returns_422(dependency_overrides):
-    payload = {"name": "typo", "modelTemplateId": _ewars_template_id(), "userOptionValues": {"n_lagz": 3}}
+    payload = {"name": "typo", "modelTemplateId": _template_with_options_id(), "userOptionValues": {"n_iterz": 3}}
     response = client.post("/v1/crud/configured-models", json=payload)
     assert response.status_code == 422, response.text
-    assert "n_lagz" in response.json()["detail"]
+    assert "n_iterz" in response.json()["detail"]
 
 
 def test_add_configured_model_with_wrong_option_type_returns_422(dependency_overrides):
-    payload = {"name": "wrong_type", "modelTemplateId": _ewars_template_id(), "userOptionValues": {"n_lags": "three"}}
+    payload = {
+        "name": "wrong_type",
+        "modelTemplateId": _template_with_options_id(),
+        "userOptionValues": {"n_iter": "three"},
+    }
     response = client.post("/v1/crud/configured-models", json=payload)
     assert response.status_code == 422, response.text
-    assert "n_lags: 'three' is not of type" in response.json()["detail"]
+    assert "n_iter: 'three' is not of type" in response.json()["detail"]
