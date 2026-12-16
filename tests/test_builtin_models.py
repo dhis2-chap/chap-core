@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from sqlmodel import Session, select
@@ -22,10 +24,11 @@ from chap_core.models.builtin import (
     BaselineNotApplicable,
     BuiltinModelTemplate,
     builtin_model,
+    builtin_template_config,
     get_builtin_model,
     get_builtin_models,
 )
-from chap_core.models.builtin.empirical import N_SAMPLES, even_samples, period_of_year
+from chap_core.models.builtin.empirical import N_SAMPLES, even_samples, period_of_year, trailing_mean
 from chap_core.models.builtin.seasonal_shift_persistence import SeasonalShifts
 from chap_core.models.model_template import ModelTemplate
 from chap_core.rest_api.data_models import BacktestCreate
@@ -94,6 +97,12 @@ def test_builtin_model_is_seeded_as_baseline(name, engine):
         assert template.role == ModelTemplateRole.baseline
         assert template.source_url == f"builtin:{name}@{get_builtin_model(name).spec.version}"
         assert session.get_configured_model_by_name(name).model_template_id == template.id
+
+
+def test_builtin_template_config_takes_the_author_from_the_spec():
+    spec = replace(get_builtin_model("global_median").spec, author="A", organization="B", contact_email="c@d.e")
+    meta_data = builtin_template_config(spec).meta_data
+    assert (meta_data.author, meta_data.organization, meta_data.contact_email) == ("A", "B", "c@d.e")
 
 
 def test_unregistered_builtin_template_is_archived(engine):
@@ -226,6 +235,15 @@ def _forecast(name, train, historic, future):
             ],
         ),
         (
+            "recent_mean",
+            [
+                [7.5655, 80.0, 578.6],
+                [5.1722, 80.0, 734.0233],
+                [3.7432, 80.0, 946.7],
+                [3.769, 80.0, 1322.4029],
+            ],
+        ),
+        (
             "seasonal_median",
             [
                 [2.0, 25.5, 151.0],
@@ -243,6 +261,15 @@ def _forecast(name, train, historic, future):
                 [14.7111, 126.6284, 1687.1429],
             ],
         ),
+        (
+            "seasonal_shift_recent_mean",
+            [
+                [43.0217, 94.7602, 280.3684],
+                [44.7826, 81.7917, 382.6842],
+                [47.2981, 96.4626, 476.3214],
+                [20.1304, 100.6238, 1014.3929],
+            ],
+        ),
     ],
 )
 def test_baseline_fixed_output(name, expected, weekly_split):
@@ -250,6 +277,62 @@ def test_baseline_fixed_output(name, expected, weekly_split):
     assert samples.shape == (4, N_SAMPLES)
     # Lowest, middle (the median) and highest sample of each future week.
     np.testing.assert_allclose(samples[:, [0, MIDDLE, -1]], expected, atol=1e-4)
+
+
+def _without_cases(data, missing):
+    """The data with ``disease_cases`` missing in the rows where ``missing(dataframe)`` is true."""
+    df = data.to_pandas()
+    df.loc[missing(df), "disease_cases"] = np.nan
+    return SpatioTemporalDataSet.from_pandas(df, FullData)
+
+
+def _half_at_random(df):
+    return np.random.default_rng(0).random(len(df)) < 0.5
+
+
+def _every_other_period(df):
+    return df.time_period.isin(df.time_period.unique()[::2])
+
+
+def _last_five_periods_of_boaco(df):
+    return (df.location == "boaco") & df.time_period.isin(df.time_period.unique()[-5:])
+
+
+def _all_but_the_first_period_of_boaco(df):
+    return (df.location == "boaco") & (df.time_period != df.time_period.min())
+
+
+def _all_but_the_last_period(df):
+    return df.time_period != df.time_period.max()
+
+
+@pytest.mark.parametrize("name", BUILTIN_NAMES)
+@pytest.mark.parametrize(
+    "missing",
+    [
+        _half_at_random,
+        _every_other_period,
+        _last_five_periods_of_boaco,
+        _all_but_the_first_period_of_boaco,
+        _all_but_the_last_period,
+    ],
+)
+@pytest.mark.parametrize("missing_in", ["training", "historic", "both"])
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_builtin_model_forecasts_with_missing_cases(name, missing, missing_in, weekly_split):
+    train, historic, future = weekly_split
+    if missing_in != "historic":
+        train = _without_cases(train, missing)
+    if missing_in != "training":
+        historic = _without_cases(historic, missing)
+
+    forecasts = _forecast(name, train, historic, future)
+
+    assert set(forecasts.keys()) == set(future.keys())
+    for samples in forecasts.values():
+        assert samples.samples.shape == (4, N_SAMPLES)
+        assert np.all(np.isfinite(samples.samples))
+        assert np.all(samples.samples >= 0)
 
 
 def _observations(data, locations):
@@ -355,12 +438,60 @@ def test_persistence_forecasts_the_last_value_without_differences(weekly_full_da
         assert np.all(samples.samples == single_period[location].disease_cases[-1])
 
 
-def test_persistence_is_not_applicable_without_a_historic_value(weekly_split):
+@pytest.mark.parametrize("name", ["persistence", "recent_mean"])
+def test_persistence_is_not_applicable_without_a_historic_value(name, weekly_split):
     train, historic, future = weekly_split
     df = historic.to_pandas()
     df.loc[df.location == "boaco", "disease_cases"] = np.nan
     with pytest.raises(BaselineNotApplicable, match="boaco"):
-        _forecast("persistence", train, SpatioTemporalDataSet.from_pandas(df, FullData), future)
+        _forecast(name, train, SpatioTemporalDataSet.from_pandas(df, FullData), future)
+
+
+def test_recent_mean_median_is_the_mean_of_the_last_three_historic_values(weekly_split):
+    train, historic, future = weekly_split
+    forecasts = _forecast("recent_mean", train, historic, future)
+
+    for location, samples in forecasts.items():
+        np.testing.assert_allclose(np.median(samples.samples, axis=1), np.mean(historic[location].disease_cases[-3:]))
+        assert np.all(np.ptp(samples.samples, axis=1) > 0)
+
+
+@pytest.mark.parametrize(
+    ("missing_periods", "expected_periods"),
+    [
+        ([-2], [-3, -1]),
+        ([-1], [-4, -3, -2]),
+        ([-3, -1], [-4, -2]),
+        ([-4, -3, -1], [-2]),
+    ],
+)
+def test_recent_mean_leaves_missing_values_out_of_the_mean(missing_periods, expected_periods, weekly_split):
+    train, historic, future = weekly_split
+    periods = historic.to_pandas().time_period.unique()
+    with_gaps = _without_cases(
+        historic, lambda df: (df.location == "boaco") & df.time_period.isin(periods[missing_periods])
+    )
+
+    samples = _forecast("recent_mean", train, with_gaps, future)["boaco"].samples
+
+    expected = np.mean(historic["boaco"].disease_cases[expected_periods])
+    np.testing.assert_allclose(np.median(samples, axis=1), expected)
+
+
+@pytest.mark.parametrize(
+    ("window", "expected"),
+    [
+        (1, [1.0, np.nan, 3.0, 5.0, np.nan, np.nan, np.nan, 7.0]),
+        (3, [1.0, np.nan, 2.0, 4.0, np.nan, np.nan, np.nan, 7.0]),
+    ],
+)
+def test_trailing_mean_is_over_the_observed_values_in_the_window(window, expected):
+    cases = np.array([1.0, np.nan, 3.0, 5.0, np.nan, np.nan, np.nan, 7.0])
+    np.testing.assert_array_equal(trailing_mean(cases, window), expected)
+
+
+def test_trailing_mean_of_no_periods_is_empty():
+    assert len(trailing_mean(np.array([]), 3)) == 0
 
 
 def test_seasonal_shift_persistence_scales_the_last_historic_value(weekly_split):
@@ -430,12 +561,27 @@ def test_seasonal_shift_persistence_forecasts_the_last_value_without_any_ratios(
         assert np.all(samples.samples == single_period[location].disease_cases[-1])
 
 
-def test_seasonal_shift_persistence_is_not_applicable_without_a_historic_value(weekly_split):
+@pytest.mark.parametrize("name", ["seasonal_shift_persistence", "seasonal_shift_recent_mean"])
+def test_seasonal_shift_persistence_is_not_applicable_without_a_historic_value(name, weekly_split):
     train, historic, future = weekly_split
     df = historic.to_pandas()
     df.loc[df.location == "boaco", "disease_cases"] = np.nan
     with pytest.raises(BaselineNotApplicable, match="boaco"):
-        _forecast("seasonal_shift_persistence", train, SpatioTemporalDataSet.from_pandas(df, FullData), future)
+        _forecast(name, train, SpatioTemporalDataSet.from_pandas(df, FullData), future)
+
+
+def test_seasonal_shift_recent_mean_scales_the_mean_of_the_last_three_historic_values(weekly_split):
+    train, historic, future = weekly_split
+    last_values = historic["boaco"].disease_cases[-3:]
+    df = historic.to_pandas()
+    df.loc[(df.location == "boaco") & (df.time_period == df.time_period.max()), "disease_cases"] = 2 * last_values[-1]
+    doubled = SpatioTemporalDataSet.from_pandas(df, FullData)
+
+    median = np.median(_forecast("seasonal_shift_recent_mean", train, historic, future)["boaco"].samples, axis=1)
+    doubled_median = np.median(_forecast("seasonal_shift_recent_mean", train, doubled, future)["boaco"].samples, axis=1)
+
+    mean, doubled_mean = np.mean(last_values), np.mean([*last_values[:2], 2 * last_values[-1]])
+    np.testing.assert_allclose(doubled_median + 1, (median + 1) * (doubled_mean + 1) / (mean + 1))
 
 
 SHIFTS = SeasonalShifts({1: {2: np.array([1.0, 3.0]), 3: np.array([2.0]), 5: np.array([4.0]), 8: np.array([6.0])}})

@@ -129,7 +129,7 @@ def test_run_prediction_fails_but_keeps_prediction_and_baselines_when_alerts_fai
             _run_prediction(session, original)
     stored = session.exec(select(Prediction).where(Prediction.name == "new")).one()
     assert stored.forecasts[0].values == [21.0, 21.0]
-    assert len(stored.baseline_predictions) == 4
+    assert len(stored.baseline_predictions) == 6
 
 
 def test_run_prediction_stores_every_baseline_forecast(alert_prediction):
@@ -140,7 +140,9 @@ def test_run_prediction_stores_every_baseline_forecast(alert_prediction):
     assert {baseline.model_id for baseline in baselines} == {
         "global_median",
         "persistence",
+        "recent_mean",
         "seasonal_shift_persistence",
+        "seasonal_shift_recent_mean",
         "seasonal_median",
     }
     assert {baseline.prediction_setup_id for baseline in baselines} == {None}
