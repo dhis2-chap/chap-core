@@ -57,7 +57,14 @@ def test_each_baseline_is_queued_once_per_specification(p_seeded_engine, specifi
         first = request_baselines(session, specification_id)
         assert request_baselines(session, specification_id) == []
 
-    assert baselines == {"global_median", "persistence", "seasonal_median", "seasonal_shift_persistence"}
+    assert baselines == {
+        "global_median",
+        "persistence",
+        "recent_mean",
+        "seasonal_median",
+        "seasonal_shift_persistence",
+        "seasonal_shift_recent_mean",
+    }
     assert len(first) == len(baseline_worker.queued) == len(baselines)
     assert not any("database_url" in kwargs for _, _, kwargs in baseline_worker.queued)
     rows = _rows(p_seeded_engine, specification_id)
@@ -254,8 +261,10 @@ def test_the_leaderboard_lists_baselines_as_pending_until_they_have_run(
     assert {b["configuredModel"]["name"]: b["status"] for b in leaderboard["baselines"]} == {
         "global_median": "pending",
         "persistence": "pending",
+        "recent_mean": "pending",
         "seasonal_median": "pending",
         "seasonal_shift_persistence": "pending",
+        "seasonal_shift_recent_mean": "pending",
     }
     assert leaderboard["comparisonModels"] is None
     assert all(backtest["comparisons"] == [] for backtest in leaderboard["backtests"])
@@ -272,7 +281,7 @@ def test_the_leaderboard_compares_each_backtest_with_the_baselines(
     def fail(*args, **kwargs):
         raise BaselineNotApplicable("too little history")
 
-    monkeypatch.setattr(get_builtin_model("seasonal_shift_persistence"), "predict", fail)
+    monkeypatch.setattr(get_builtin_model("seasonal_shift_recent_mean"), "predict", fail)
     with SessionWrapper(p_seeded_engine) as session:
         request_baselines(session, specification_id)
     _run_queued(p_seeded_engine, baseline_worker)
@@ -290,11 +299,11 @@ def test_the_leaderboard_compares_each_backtest_with_the_baselines(
 
     leaderboard = _leaderboard(specification_id)
     baselines = {b["configuredModel"]["name"]: b for b in leaderboard["baselines"]}
-    assert (baselines["seasonal_shift_persistence"]["status"], baselines["seasonal_shift_persistence"]["message"]) == (
+    assert (baselines["seasonal_shift_recent_mean"]["status"], baselines["seasonal_shift_recent_mean"]["message"]) == (
         "not_applicable",
         "too little history",
     )
-    assert baselines["seasonal_shift_persistence"]["aggregateMetrics"] == {}
+    assert baselines["seasonal_shift_recent_mean"]["aggregateMetrics"] == {}
     done_ids = {b["configuredModel"]["id"] for b in baselines.values() if b["status"] == "done"}
     assert len(done_ids) == len(get_builtin_models()) - 1
     backtest = next(b for b in leaderboard["backtests"] if b["id"] == model_backtest_id)
