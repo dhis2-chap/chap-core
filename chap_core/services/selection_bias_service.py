@@ -12,9 +12,10 @@ import numpy as np
 from pydantic import Field
 from sqlmodel import col, select
 
+from chap_core.assessment.benchmark_results import BenchmarkEntry, BenchmarkResults
 from chap_core.assessment.evaluation import Evaluation
 from chap_core.assessment.metrics import get_comparison_description
-from chap_core.assessment.selection_bias import SelectionBiasError, analyse_selection_bias, selection_bias_metric
+from chap_core.assessment.selection_bias import SelectionBiasError, calculate_selection_bias, selection_bias_metric
 from chap_core.database.base_tables import DBModel
 from chap_core.database.database import SessionWrapper
 from chap_core.database.settings import SettingsManager
@@ -95,6 +96,15 @@ def _candidate_backtests(session: Session, specification_id: int) -> list[Backte
     return list(newest.values())
 
 
+def _entry(backtest: Backtest, model: str, is_baseline: bool = False) -> BenchmarkEntry:
+    return BenchmarkEntry(
+        model=model,
+        reference=backtest,
+        load=lambda: Evaluation.from_backtest(backtest).to_cells(),
+        is_baseline=is_baseline,
+    )
+
+
 def get_selection_bias(
     session: Session,
     specification_id: int,
@@ -112,7 +122,8 @@ def get_selection_bias(
             the baseline has not run, fewer than two candidate models, or too few split points for the
             gap between drawn and left-out splits.
     """
-    if session.get(BacktestSpecification, specification_id) is None:
+    specification = session.get(BacktestSpecification, specification_id)
+    if specification is None:
         raise SpecificationNotFoundError(f"Backtest specification {specification_id} not found")
     metric = selection_bias_metric(metric_id)
     comparison_op = metric.spec.comparison_op
@@ -133,16 +144,16 @@ def get_selection_bias(
     ).first()
     if baseline_backtest is None:
         raise SelectionBiasError(f"The baseline '{baseline_name}' has not run on this specification yet")
-    candidates = _candidate_backtests(session, specification_id)
-    if len(candidates) < 2:
-        raise SelectionBiasError(f"Need at least 2 models on the specification, found {len(candidates)}")
-
-    analysis = analyse_selection_bias(
-        metric,
-        [Evaluation.from_backtest(backtest).to_flat() for backtest in candidates],
-        Evaluation.from_backtest(baseline_backtest).to_flat(),
-        horizon_distance,
+    results = BenchmarkResults(
+        specification.setup.params,
+        [
+            *(_entry(backtest, backtest.model_id) for backtest in _candidate_backtests(session, specification_id)),
+            _entry(baseline_backtest, baseline_name, is_baseline=True),
+        ],
     )
+
+    entries, analysis = calculate_selection_bias(results, metric, baseline_name, horizon_distance)
+    candidates: list[Backtest] = [entry.reference for entry in entries]
     estimate = analysis.estimate
     final = candidates[estimate.final_index]
     validation_value = float(estimate.final_values[estimate.final_index])

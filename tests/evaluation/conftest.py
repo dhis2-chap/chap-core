@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 import numpy as np
 
+from chap_core.api_types import BacktestParams
 from chap_core.assessment.flat_representations import FlatObserved, FlatForecasts
 from chap_core.assessment.evaluation import Evaluation
 from chap_core.database.dataset_tables import DataSetWithObservations, Observation, DataSet
@@ -17,6 +18,9 @@ from chap_core.database.tables import (
     BacktestSpecification,
 )
 from chap_core.simulation.naive_simulator import DatasetDimensions, AdditiveSimulator, BacktestSimulator
+from chap_core.datatypes import SamplesWithTruth
+from chap_core.spatio_temporal_data.temporal_dataclass import DataSet as SpatioTemporalDataSet
+from chap_core.time_period import PeriodRange
 
 
 @pytest.fixture
@@ -559,3 +563,38 @@ def alert_forecasts():
             for i, value in enumerate(samples)
         ]
     )
+
+
+def _monthly_backtest(offset: float, n_retrain: int) -> Evaluation:
+    """A monthly backtest of one org unit: 12 splits from 2023-01, 2 periods each, always ``offset`` above the truth."""
+    months = PeriodRange.from_strings([f"2023-{m:02d}" for m in range(1, 13)] + ["2024-01", "2024-02"])
+    truth = np.arange(len(months), dtype=float)
+    splits = [
+        SpatioTemporalDataSet(
+            {
+                "loc1": SamplesWithTruth(  # type: ignore[call-arg]
+                    time_period=months[origin + 1 : origin + 3],
+                    samples=np.repeat(truth[origin + 1 : origin + 3, None] + offset, 4, axis=1),
+                    disease_cases=truth[origin + 1 : origin + 3],
+                )
+            }
+        )
+        for origin in range(12)
+    ]
+    params = BacktestParams(n_periods=2, n_splits=12, n_retrain=n_retrain)
+    return Evaluation.from_samples_with_truth(splits, last_train_period=months[0], backtest_params=params)
+
+
+@pytest.fixture
+def benchmark_evaluations():
+    """Backtests retrained at every split: "good" forecasts the truth, "bad" is 3 above it, "baseline" 1 above it."""
+    return {
+        "good": _monthly_backtest(0.0, n_retrain=12),
+        "bad": _monthly_backtest(3.0, n_retrain=12),
+        "baseline": _monthly_backtest(1.0, n_retrain=12),
+    }
+
+
+@pytest.fixture
+def evaluation_trained_once():
+    return _monthly_backtest(0.0, n_retrain=1)

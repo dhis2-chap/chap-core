@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from chap_core.assessment.flat_representations import FlatForecasts, FlatObserved, origin_periods
+from chap_core.assessment.flat_representations import origin_periods
 from chap_core.assessment.metrics import get_metric
 from chap_core.assessment.metrics.base import AggregationOp
 from chap_core.time_period import TimePeriod
@@ -55,7 +55,8 @@ from chap_core.time_period import TimePeriod
 if TYPE_CHECKING:
     import pandas as pd
 
-    from chap_core.assessment.evaluation import FlatEvaluationData
+    from chap_core.assessment.benchmark_results import BenchmarkEntry, BenchmarkResults
+    from chap_core.assessment.forecast_cells import ForecastCells
     from chap_core.assessment.metrics.base import Metric
 
 KEYS = ["location", "time_period", "horizon_distance"]
@@ -179,15 +180,14 @@ def estimate_selection_bias(
 
 
 def period_ids(periods: pd.Series) -> pd.Series:
-    """Period strings in one format ('2022-08' and '202208' both become '202208'), so observations and forecasts match."""
+    """Period strings in one format ('2022-08' and '202208' both become '202208'), so the forecasts of every model match."""
     ids = {period: TimePeriod.parse(str(period)).id for period in periods.unique()}
     return periods.map(ids)
 
 
 def split_scores(
     metric: Metric,
-    observations: pd.DataFrame,
-    model_forecasts: list[pd.DataFrame],
+    model_cells: list[ForecastCells],
     horizon_distance: int | None = None,
 ) -> tuple[list[str], list[int], SplitScores]:
     """Per-split metric sums of each model (the last one the baseline) on the forecasts all of them made.
@@ -195,22 +195,20 @@ def split_scores(
     Scores every horizon distance, or only horizon_distance when it is given. Returns the split
     periods, the horizon distances scored and the sums.
     """
-    observed = observations[observations.disease_cases.notna()]
-    observed = FlatObserved.validate(observed.assign(time_period=period_ids(observed.time_period)))
     detailed = []
-    for i, forecasts in enumerate(model_forecasts):
+    for i, cells in enumerate(model_cells):
         if horizon_distance is not None:
-            forecasts = forecasts[forecasts.horizon_distance == horizon_distance]
-        forecasts = forecasts.assign(time_period=period_ids(forecasts.time_period))
-        if forecasts.empty:
+            cells = cells.subset((cells.keys.horizon_distance == horizon_distance).to_numpy())
+        if not len(cells):
             raise SelectionBiasError(
                 "No forecasts" + (f" at horizon distance {horizon_distance}" if horizon_distance is not None else "")
             )
-        scored = metric.get_detailed_metric(observed, FlatForecasts.validate(forecasts))
+        scored = metric.compute_detailed_from_cells(cells)
+        scored = scored.assign(time_period=period_ids(scored.time_period))
         detailed.append(scored[[*KEYS, "metric"]].rename(columns={"metric": i}))
     common = reduce(lambda left, right: left.merge(right, on=KEYS), detailed).dropna()
     common["origin"] = origin_periods(common)
-    sums = common.groupby("origin")[list(range(len(model_forecasts)))].sum().sort_index()
+    sums = common.groupby("origin")[list(range(len(model_cells)))].sum().sort_index()
     counts = common.groupby("origin").size().reindex(sums.index).to_numpy(float)
     values = sums.to_numpy(float)
     horizons = sorted(int(h) for h in common.horizon_distance.unique())
@@ -233,22 +231,20 @@ class SelectionBiasAnalysis:
 
 def analyse_selection_bias(
     metric: Metric,
-    candidates: list[FlatEvaluationData],
-    baseline: FlatEvaluationData,
+    candidates: list[ForecastCells],
+    baseline: ForecastCells,
     horizon_distance: int | None = None,
 ) -> SelectionBiasAnalysis:
-    """Estimate the selection bias of the best of the candidate evaluations, compared with the baseline evaluation.
+    """Estimate the selection bias of the best of the candidates' forecasts, compared with the baseline's.
 
-    The evaluations must be of the same dataset under the same setup. Scores every horizon
+    The forecasts must be of the same dataset under the same setup. Scores every horizon
     distance unless horizon_distance picks one. The estimate's indices follow ``candidates``.
 
     Raises:
         SelectionBiasError: no forecasts to score, or too few split points for the gap between
             drawn and left-out splits.
     """
-    periods, horizons, scores = split_scores(
-        metric, candidates[0].observations, [flat.forecasts for flat in [*candidates, baseline]], horizon_distance
-    )
+    periods, horizons, scores = split_scores(metric, [*candidates, baseline], horizon_distance)
     gap_splits = horizons[-1] - horizons[0]
     return SelectionBiasAnalysis(
         split_periods=periods,
@@ -256,3 +252,30 @@ def analyse_selection_bias(
         gap_splits=gap_splits,
         estimate=estimate_selection_bias(metric, scores, gap_splits),
     )
+
+
+def calculate_selection_bias(
+    results: BenchmarkResults,
+    metric: Metric,
+    baseline: str,
+    horizon_distance: int | None = None,
+) -> tuple[list[BenchmarkEntry], SelectionBiasAnalysis]:
+    """Estimate the selection bias of the best candidate in ``results``, compared with the baseline model ``baseline``.
+
+    Returns the candidates with the analysis, whose indices follow them.
+
+    Raises:
+        SelectionBiasError: the baseline has not been evaluated, there are fewer than two
+            candidates, or the analysis cannot be made on the split points.
+    """
+    try:
+        baseline_entry = results.baseline(baseline)
+    except ValueError as e:
+        raise SelectionBiasError(str(e)) from e
+    candidates = results.candidates(baseline)
+    if len(candidates) < 2:
+        raise SelectionBiasError(f"Need at least 2 models besides the baseline, found {len(candidates)}")
+    analysis = analyse_selection_bias(
+        metric, [entry.cells() for entry in candidates], baseline_entry.cells(), horizon_distance
+    )
+    return candidates, analysis

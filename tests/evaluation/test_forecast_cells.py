@@ -76,3 +76,13 @@ def test_from_samples_with_truth_rejects_forecasts_with_some_samples_missing():
             [_samples_with_truth(samples)],
             last_train_period=PeriodRange.from_strings(["2023-12"])[0],
         )
+
+
+def test_cells_find_their_observation_when_the_period_formats_differ():
+    observations = pd.DataFrame({"location": ["loc1"], "time_period": ["2023-01"], "disease_cases": [5.0]})
+
+    cells = ForecastCells.from_arrays(
+        np.array(["loc1"]), np.array(["202301"]), np.array([1]), np.ones((1, 2)), observations
+    )
+
+    np.testing.assert_array_equal(cells.observed, [5.0])
