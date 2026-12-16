@@ -204,7 +204,7 @@ The reasons, per operator:
 already aggregated metrics, such as those stored on two backtests. It cannot check which
 cells they were computed on, so the caller must make sure both cover the same forecast
 cells. Prediction setup monitoring checks this before comparing the setup's backtest
-with the baseline's.
+with the baseline's: when they differ it logs a warning and leaves the comparison out.
 
 To add an operator, register a function `fn(score, reference_score, spec) -> float` with
 `@comparison_op("name")` from `chap_core.assessment.metrics.comparison`. A metric whose

@@ -17,6 +17,7 @@ from chap_core.database.model_templates_and_config_tables import ConfiguredModel
 from chap_core.database.settings import SettingsManager, default_settings
 from chap_core.database.tables import (
     Backtest,
+    BacktestForecast,
     BacktestSpecification,
     Prediction,
     PredictionInfo,
@@ -244,6 +245,46 @@ def test_prediction_setup_monitoring_compares_with_the_default_baseline(override
     [prediction_point] = [point for point in body["points"] if point["source"] == "prediction"]
     assert prediction_point["period"] == (first_forecast_period - first_forecast_period.time_delta).id
     assert prediction_point["nObserved"] == len(prediction.forecasts)
+
+
+def test_prediction_setup_monitoring_leaves_out_the_evaluation_value_when_the_cells_differ(
+    override_session, seeded_session, caplog
+):
+    backtest = seeded_session.exec(select(Backtest)).first()
+    assert backtest is not None
+    created = create_prediction_setup(backtest.id, "Monitored")
+    assert created.status_code == 200, created.json()
+    backtest.aggregate_metrics = {"mae": 1.5}
+    # The baseline's backtest misses one of the model's forecasts.
+    baseline = SessionWrapper(session=seeded_session).get_configured_model_by_id_or_name("seasonal_shift_persistence")
+    baseline_backtest = Backtest(
+        **backtest.model_dump(exclude={"id", "model_id", "model_db_id"}),
+        model_id=baseline.name,
+        model_db_id=baseline.id,
+        forecasts=[
+            BacktestForecast(**forecast.model_dump(exclude={"id", "backtest_id"}))
+            for forecast in backtest.forecasts[1:]
+        ],
+    )
+    seeded_session.add(baseline_backtest)
+    seeded_session.flush()
+    seeded_session.add(
+        SpecificationBaseline(
+            specification_id=backtest.specification_id,
+            configured_model_id=baseline.id,
+            status=SpecificationBaselineStatus.done,
+            backtest_id=baseline_backtest.id,
+        )
+    )
+    seeded_session.commit()
+
+    with caplog.at_level(logging.WARNING):
+        response = client.get(f"/v1/crud/prediction-setups/{created.json()['id']}/monitoring", params={"metric": "mae"})
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["evaluationValue"] is None
+    assert any(point["source"] == "evaluation" for point in response.json()["points"])
+    assert "1 cells only in the model's forecasts, 0 only in the baseline's" in caplog.text
 
 
 @pytest.mark.parametrize("baseline", ["seasonal_shift_persistence", "global_median"])
