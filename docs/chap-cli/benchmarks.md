@@ -38,6 +38,15 @@ chap benchmark run laos-benchmark --model-name builtin:seasonal_median
 chap benchmark run laos-benchmark --model-name https://github.com/dhis2-chap/minimalist_example_uv
 ```
 
+`chap benchmark run`, `show` and `selection-bias` use the current directory when no benchmark directory is given, so inside the benchmark the same command is:
+
+```console
+cd laos-benchmark
+chap benchmark run --model-name builtin:seasonal_median
+```
+
+Only the current directory is looked at, not its parents.
+
 The model is run as by `chap eval`, with the benchmark's dataset and backtest parameters. `--model-configuration-yaml` and the `--run-config` options work as they do there. Each run writes a NetCDF file to `evaluations/` in the benchmark directory and adds a line to `evaluations.jsonl` with the file, the model, its version and configuration, the Chap version, the time and the aggregated metrics.
 
 `chap benchmark run` stops before running the model if the dataset file is not the one the benchmark was created with, since the new evaluation would not be comparable with the earlier ones. Restore the file, or create a new benchmark for the new data.

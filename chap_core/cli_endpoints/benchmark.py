@@ -48,7 +48,8 @@ def init_cmd(
 
 
 def run_cmd(
-    directory: BenchmarkDirArg,
+    directory: BenchmarkDirArg = Path(),
+    *,
     model_name: ModelNameArg,
     run_config: RunConfigArg = RunConfig(),
     model_configuration_yaml: ModelConfigYamlArg = None,
@@ -78,7 +79,7 @@ def run_cmd(
     logger.info(f"Registered {evaluation_file} on the benchmark")
 
 
-def show_cmd(directory: BenchmarkDirArg) -> None:
+def show_cmd(directory: BenchmarkDirArg = Path()) -> None:
     """List the evaluations registered on a benchmark with their main metrics."""
     import pandas as pd
 
@@ -101,7 +102,8 @@ def show_cmd(directory: BenchmarkDirArg) -> None:
 
 
 def selection_bias_cmd(
-    directory: BenchmarkDirArg,
+    directory: BenchmarkDirArg = Path(),
+    *,
     baseline_model: Annotated[
         str,
         Parameter(help="The model the others are compared with, by the name it was given to chap benchmark run"),

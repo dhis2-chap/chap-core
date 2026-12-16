@@ -111,6 +111,8 @@ class Benchmark:
     def load(cls, root: Path) -> Benchmark:
         """Read ``benchmark.yaml`` in ``root``. Raises ChapBenchmarkError when it cannot be read or is not valid."""
         path = root / BENCHMARK_FILE
+        if not path.is_file():
+            raise ChapBenchmarkError(f"{root.resolve()} is not a benchmark directory: it has no {BENCHMARK_FILE}")
         try:
             specification = BenchmarkSpecification.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
         except (OSError, yaml.YAMLError, ValidationError) as e:

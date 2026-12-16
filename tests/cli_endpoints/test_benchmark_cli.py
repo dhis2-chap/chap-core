@@ -5,6 +5,7 @@ import yaml
 
 from chap_core.api_types import BacktestParams
 from chap_core.benchmark import Benchmark
+from chap_core.cli import app
 from chap_core.cli_endpoints.benchmark import init_cmd, run_cmd, selection_bias_cmd, show_cmd
 from chap_core.exceptions import ChapBenchmarkError
 
@@ -54,6 +55,21 @@ def test_run_registers_every_evaluation(benchmark_dir, capsys):
     shown = capsys.readouterr().out
     assert "builtin:seasonal_median" in shown
     assert "builtin:global_median" in shown
+
+
+def test_commands_use_the_current_directory_by_default(benchmark_dir, monkeypatch, capsys):
+    monkeypatch.chdir(benchmark_dir)
+    app(["benchmark", "run", "--model-name", "builtin:seasonal_median"], result_action="return_value")
+    app(["benchmark", "show"], result_action="return_value")
+
+    assert "builtin:seasonal_median" in capsys.readouterr().out
+
+
+def test_commands_refuse_a_directory_without_a_benchmark(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ChapBenchmarkError, match="is not a benchmark directory"):
+        show_cmd()
 
 
 def test_run_refuses_a_changed_dataset(benchmark_dir):
