@@ -92,14 +92,18 @@ def pytest_addoption(parser):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "slow: mark a test as a slow test.")
+    config.addinivalue_line("markers", "redis: the test needs Redis. Set on every test that uses redis_available.")
 
 
+# tryfirst so the redis marker is set before pytest applies -m.
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
-    if not config.getoption("--run-slow"):
-        skip_integration = pytest.mark.skip(reason="need --run-slow option to run")
-        for item in items:
-            if "slow" in item.keywords:
-                item.add_marker(skip_integration)
+    skip_slow = None if config.getoption("--run-slow") else pytest.mark.skip(reason="need --run-slow option to run")
+    for item in items:
+        if "redis_available" in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.redis)
+        if skip_slow and "slow" in item.keywords:
+            item.add_marker(skip_slow)
 
 
 GITHUB_CACHE_DIR = Path(__file__).parent / ".github_cache"

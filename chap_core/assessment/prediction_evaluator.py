@@ -67,6 +67,13 @@ def _has_usable_samples(forecast: Samples) -> bool:
     return samples.size > 0 and bool(np.isfinite(samples).all())
 
 
+def _format_periods(data: DataSet) -> str:
+    periods = data.period_range
+    if len(periods) == 0:
+        return "no periods"
+    return f"{periods[0].id}..{periods[-1].id}"
+
+
 def validate_split_forecasts(
     forecasts: DataSet[Samples] | None,
     expected_locations: Iterable[str],
@@ -157,15 +164,26 @@ def backtest(
     predictor: Predictor | None = None
     n_yielded = 0
     for i, (historic_data, future_data, future_truth) in enumerate(test_generator):
-        if i in retrain_at:
-            # Split 0 trains on the dedicated train_set (preserving the single-train
-            # behaviour exactly); later retrains use the expanding historic window.
-            predictor = estimator.train(train_set if i == 0 else historic_data)
-        assert predictor is not None, "First split must trigger training"
-        r = predictor.predict(historic_data, future_data)
-        # Checked before the merge, which would otherwise fail on a missing
-        # location with an assertion that does not say which model or split.
-        validate_split_forecasts(r, future_truth.locations(), i, n_test_sets)
+        split = f"Split {i + 1}/{n_test_sets}"
+        step = "starting"
+        try:
+            if i in retrain_at:
+                # Split 0 trains on the dedicated train_set (preserving the single-train
+                # behaviour exactly); later retrains use the expanding historic window.
+                train_data = train_set if i == 0 else historic_data
+                step = f"training on {_format_periods(train_data)}"
+                logger.info(f"{split}: {step}")
+                predictor = estimator.train(train_data)
+            assert predictor is not None, "First split must trigger training"
+            step = f"predicting {_format_periods(future_data)}"
+            logger.info(f"{split}: {step}")
+            r = predictor.predict(historic_data, future_data)
+            # Checked before the merge, which would otherwise fail on a missing
+            # location with an assertion that does not say which model or split.
+            validate_split_forecasts(r, future_truth.locations(), i, n_test_sets)
+        except Exception:
+            logger.error(f"{split} failed while {step}")
+            raise
         samples_with_truth = future_truth.merge(r, result_dataclass=SamplesWithTruth)  # type: ignore[arg-type]
         yield samples_with_truth
         n_yielded += 1

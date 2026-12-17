@@ -1,6 +1,6 @@
 from chap_core.assessment.metrics.mae import MAEMetric
 from chap_core.database.tables import MonitoringSource
-from chap_core.services.prediction_monitoring_service import comparison_over_time
+from chap_core.services.prediction_monitoring_service import comparison_over_time, forecast_cell_mismatch
 
 
 def test_comparison_over_time_gives_one_point_per_run(flat_observations, flat_forecasts):
@@ -32,3 +32,13 @@ def test_comparison_over_time_without_baseline_forecasts_has_no_points(flat_obse
     )
 
     assert points == []
+
+
+def test_forecast_cell_mismatch_is_none_for_the_same_cells(flat_forecasts, flat_forecasts_multiple_samples):
+    assert forecast_cell_mismatch(flat_forecasts_multiple_samples, flat_forecasts) is None
+
+
+def test_forecast_cell_mismatch_counts_the_cells_only_one_model_forecast(flat_forecasts):
+    mismatch = forecast_cell_mismatch(flat_forecasts[flat_forecasts.location == "loc1"], flat_forecasts)
+
+    assert mismatch == "0 cells only in the model's forecasts, 2 only in the baseline's"

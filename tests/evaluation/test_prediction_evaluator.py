@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import patch, MagicMock
 
 import numpy as np
@@ -36,12 +37,12 @@ def test_backtest_uses_n_test_sets_for_retraining():
 
 def _splits(n):
     """Build ``n`` (historic, future, truth) split tuples with distinguishable historic data."""
-    return [(f"historic{i}", f"future{i}", MagicMock()) for i in range(n)]
+    return [(MagicMock(name=f"historic{i}"), MagicMock(name=f"future{i}"), MagicMock()) for i in range(n)]
 
 
 def test_backtest_trains_once_by_default():
     mock_estimator = MagicMock()
-    train_set = "train_set"
+    train_set = MagicMock(name="train_set")
     test_generator = iter(_splits(4))
 
     list(
@@ -55,13 +56,14 @@ def test_backtest_trains_once_by_default():
 
     assert mock_estimator.train.call_count == 1
     # Split 0 trains on the dedicated train_set, preserving the single-train behaviour.
-    mock_estimator.train.assert_called_once_with("train_set")
+    mock_estimator.train.assert_called_once_with(train_set)
 
 
 def test_backtest_retrains_at_evenly_spaced_splits():
     mock_estimator = MagicMock()
-    train_set = "train_set"
-    test_generator = iter(_splits(4))
+    train_set = MagicMock(name="train_set")
+    splits = _splits(4)
+    test_generator = iter(splits)
 
     list(
         backtest(
@@ -76,7 +78,7 @@ def test_backtest_retrains_at_evenly_spaced_splits():
     assert mock_estimator.train.call_count == 2
     trained_on = [call.args[0] for call in mock_estimator.train.call_args_list]
     # Split 0 uses train_set; the halfway retrain (split 2) uses its expanding historic window.
-    assert trained_on == ["train_set", "historic2"]
+    assert trained_on == [train_set, splits[2][0]]
 
 
 N_SPLITS = 3
@@ -181,3 +183,23 @@ def test_backtest_raises_when_predictor_returns_none_for_a_split(health_populati
 
     with pytest.raises(IncompleteBacktestError, match=f"returned no forecasts for split 3 of {N_SPLITS}"):
         _run_backtest(estimator, health_population_data)
+
+
+def test_backtest_logs_train_and_predict_periods_per_split(health_population_data, caplog):
+    with caplog.at_level(logging.INFO, logger="chap_core.assessment.prediction_evaluator"):
+        _run_backtest(NaiveEstimator(), health_population_data)
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum("training on" in m for m in messages) == 1
+    for i in range(N_SPLITS):
+        assert any(m.startswith(f"Split {i + 1}/{N_SPLITS}: predicting ") for m in messages)
+
+
+def test_backtest_logs_failing_split_and_its_periods(health_population_data, caplog):
+    estimator = _TamperingEstimator(_no_forecasts, location=None, split_index=2)
+
+    with caplog.at_level(logging.ERROR), pytest.raises(IncompleteBacktestError):
+        _run_backtest(estimator, health_population_data)
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any(m.startswith(f"Split 3/{N_SPLITS} failed while predicting ") for m in errors)
