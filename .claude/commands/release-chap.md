@@ -2,6 +2,12 @@
 
 Create a new release for chap-core. Follow these steps:
 
+> **A person must approve the PyPI upload by hand.** The "Upload to PyPI" workflow
+> (step 7) runs in the `release` environment and waits until a member of the
+> `chap-admins` team approves it on GitHub. Claude cannot approve it. Until
+> someone does, the release exists on GitHub but not on PyPI. Tell the user this
+> before starting and again after step 7.
+
 ## 1. Find the last release tag and changes
 
 ```bash
@@ -62,7 +68,7 @@ gh release create v<new-version> --title "v<new-version>" --notes "<release-note
 
 Use a HEREDOC for the notes to preserve formatting.
 
-## 7. Trigger PyPI upload
+## 7. Trigger PyPI upload and ask a person to approve it
 
 ```bash
 gh workflow run "Upload to PyPI"
@@ -73,7 +79,19 @@ Then show the user the workflow status:
 gh run list --workflow="Upload to PyPI" --limit=1
 ```
 
-Provide the GitHub Actions URL so they can monitor progress.
+The run stops at "Waiting for review" until a member of the `chap-admins` team
+approves the `release` environment deployment. Tell the user clearly, as its own
+paragraph, that they must open the run URL and click **Review deployments** ->
+**Approve and deploy**, or ask a chap-admin to do it. Give the run URL.
+
+Before step 9, check that the run has finished and succeeded:
+```bash
+gh run list --workflow="Upload to PyPI" --limit=1 --json status,conclusion,url
+```
+
+If it is still `waiting`, remind the user again that the upload needs their
+approval. In the final summary of the release, say whether the PyPI upload is
+done or still waiting for approval.
 
 ## 8. Bump to the next dev version
 
