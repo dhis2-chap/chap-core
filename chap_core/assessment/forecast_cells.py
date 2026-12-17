@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from chap_core.exceptions import MissingSamplesError
+from chap_core.time_period import TimePeriod
 
 CELL_KEYS = ["location", "time_period", "horizon_distance"]
 
@@ -97,7 +98,10 @@ class ForecastCells:
 
     def observed_only(self) -> ForecastCells:
         """The cells that have an observation, which are the ones a metric scores."""
-        keep = ~np.isnan(self.observed)
+        return self.subset(~np.isnan(self.observed))
+
+    def subset(self, keep: np.ndarray) -> ForecastCells:
+        """The cells where the boolean array ``keep`` is True."""
         return ForecastCells(
             keys=self.keys[keep].reset_index(drop=True),
             samples=self.samples[keep],
@@ -132,7 +136,15 @@ def _column_for(keys: pd.DataFrame, observations: pd.DataFrame, column: str) -> 
     values = (
         observations[["location", "time_period", column]]
         .astype({"location": str, "time_period": str})
+        .assign(time_period=lambda frame: _period_ids(frame.time_period))
         .drop_duplicates(["location", "time_period"])
     )
-    merged = keys[["location", "time_period"]].merge(values, on=["location", "time_period"], how="left")
+    cells = keys[["location", "time_period"]].assign(time_period=_period_ids(keys.time_period))
+    merged = cells.merge(values, on=["location", "time_period"], how="left")
     return merged[column].to_numpy(dtype=float)
+
+
+def _period_ids(periods: pd.Series) -> pd.Series:
+    """Periods in one format, so that '2022-08' in the forecasts matches '202208' in the observations."""
+    ids = {period: TimePeriod.parse(period).id for period in periods.unique()}
+    return periods.map(ids)

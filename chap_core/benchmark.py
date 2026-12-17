@@ -27,6 +27,7 @@ from chap_core.exceptions import ChapBenchmarkError
 from chap_core.project import model_label
 
 if TYPE_CHECKING:
+    from chap_core.assessment.benchmark_results import BenchmarkResults
     from chap_core.assessment.selection_bias import SelectionBiasAnalysis
     from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
 
@@ -173,6 +174,25 @@ class Benchmark:
         lines = path.read_text(encoding="utf-8").splitlines()
         return [BenchmarkEvaluation.model_validate_json(line) for line in lines if line.strip()]
 
+    def results(self) -> BenchmarkResults:
+        """The newest evaluation of each model and configuration on the benchmark, as results to analyse."""
+        from chap_core.assessment.benchmark_results import BenchmarkEntry, BenchmarkResults
+        from chap_core.assessment.evaluation import Evaluation
+
+        newest: dict[tuple[str, str], BenchmarkEvaluation] = {}
+        for evaluation in self.evaluations():
+            if evaluation.model is not None:
+                key = (evaluation.model.name, json.dumps(evaluation.model.configuration, sort_keys=True))
+                newest[key] = evaluation
+
+        def entry(name: str, evaluation: BenchmarkEvaluation) -> BenchmarkEntry:
+            path = self.root / evaluation.file
+            return BenchmarkEntry(model=name, reference=evaluation, load=lambda: Evaluation.from_file(path).to_cells())
+
+        return BenchmarkResults(
+            self.specification.backtest_params, [entry(name, evaluation) for (name, _), evaluation in newest.items()]
+        )
+
     def selection_bias(
         self, baseline_model: str, metric_id: str, horizon_distance: int | None = None
     ) -> tuple[list[BenchmarkEvaluation], SelectionBiasAnalysis]:
@@ -184,40 +204,27 @@ class Benchmark:
         Raises ChapBenchmarkError if the baseline has not been evaluated on the benchmark, fewer than
         two other models have, or the estimate cannot be made on the benchmark's split points.
         """
-        from chap_core.assessment.evaluation import Evaluation
         from chap_core.assessment.selection_bias import (
             SelectionBiasError,
-            analyse_selection_bias,
+            calculate_selection_bias,
             selection_bias_metric,
         )
 
-        newest: dict[tuple[str, str], BenchmarkEvaluation] = {}
-        for evaluation in self.evaluations():
-            if evaluation.model is not None:
-                key = (evaluation.model.name, json.dumps(evaluation.model.configuration, sort_keys=True))
-                newest[key] = evaluation
-        baselines = [evaluation for (name, _), evaluation in newest.items() if name == baseline_model]
-        candidates = [evaluation for (name, _), evaluation in newest.items() if name != baseline_model]
-        if not baselines:
+        results = self.results()
+        evaluated = sorted({entry.model for entry in results.entries})
+        if baseline_model not in evaluated:
             raise ChapBenchmarkError(
-                f"The baseline '{baseline_model}' has not been evaluated on the benchmark. "
-                f"Models evaluated: {sorted({name for name, _ in newest})}"
+                f"The baseline '{baseline_model}' has not been evaluated on the benchmark. Models evaluated: {evaluated}"
             )
-        if len(candidates) < 2:
+        if len(results.candidates(baseline_model)) < 2:
             raise ChapBenchmarkError(
-                f"Need at least 2 models on the benchmark besides the baseline, found {len(candidates)}"
+                f"Need at least 2 models on the benchmark besides the baseline, found "
+                f"{len(results.candidates(baseline_model))}"
             )
-
-        def flat(evaluation: BenchmarkEvaluation):
-            return Evaluation.from_file(self.root / evaluation.file).to_flat()
-
         try:
-            analysis = analyse_selection_bias(
-                selection_bias_metric(metric_id),
-                [flat(candidate) for candidate in candidates],
-                flat(baselines[-1]),
-                horizon_distance,
+            entries, analysis = calculate_selection_bias(
+                results, selection_bias_metric(metric_id), baseline_model, horizon_distance
             )
         except SelectionBiasError as e:
             raise ChapBenchmarkError(str(e)) from e
-        return candidates, analysis
+        return [entry.reference for entry in entries], analysis
