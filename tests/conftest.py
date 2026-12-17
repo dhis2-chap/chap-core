@@ -429,8 +429,8 @@ def postgres_container():
         from testcontainers.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers[postgres] not installed")
-    container = PostgresContainer("postgres:17-alpine")
     try:
+        container = PostgresContainer("postgres:17-alpine")
         container.start()
     except Exception as e:
         pytest.skip(f"Docker not available: {e}")
