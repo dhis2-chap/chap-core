@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from chap_core.database.base_tables import utc_now
-from chap_core.database.signal_tables import Signal, SignalReleaseStatus, ThresholdPolicy
+from chap_core.database.signal_tables import Signal, SignalPolicy, SignalReleaseStatus
 from chap_core.database.tables import Prediction
 from chap_core.services import threshold_service
 
@@ -49,7 +49,7 @@ def raise_signals_for_prediction(session: Session, prediction_id: int) -> list[S
     prediction = session.get(Prediction, prediction_id)
     if prediction is None or prediction.prediction_setup is None:
         return []
-    policy = prediction.threshold_policy
+    policy = prediction.signal_policy
     if policy is None or not policy.levels:
         return []
 
@@ -66,7 +66,7 @@ def raise_signals_for_prediction(session: Session, prediction_id: int) -> list[S
             threshold = thresholds.get(cell, np.nan)
             if not np.isfinite(threshold):
                 logger.warning(
-                    "Skipping threshold level %r for prediction %s, org unit %s, period %s: no threshold",
+                    "Skipping signal level %r for prediction %s, org unit %s, period %s: no threshold",
                     level.name,
                     prediction_id,
                     *cell,
@@ -76,7 +76,7 @@ def raise_signals_for_prediction(session: Session, prediction_id: int) -> list[S
             if probability >= level.alarm_threshold:
                 signals[cell] = Signal(
                     prediction_id=prediction_id,
-                    threshold_policy_id=policy.id,
+                    signal_policy_id=policy.id,
                     org_unit=forecast.org_unit,
                     time_period=forecast.period,
                     level=level.name,
@@ -84,20 +84,18 @@ def raise_signals_for_prediction(session: Session, prediction_id: int) -> list[S
     return create_signals(session, list(signals.values()))
 
 
-def _validate_level(session: Session, threshold_policy_id: int, level: str) -> None:
+def _validate_level(session: Session, signal_policy_id: int, level: str) -> None:
     """Check the policy exists and actually defines the named level.
 
     A level name only means something against its policy, so a signal naming a
     tier the policy does not have would be unreadable later.
     """
-    policy = session.get(ThresholdPolicy, threshold_policy_id)
+    policy = session.get(SignalPolicy, signal_policy_id)
     if policy is None:
-        raise InvalidSignalError(f"ThresholdPolicy {threshold_policy_id} not found")
+        raise InvalidSignalError(f"SignalPolicy {signal_policy_id} not found")
     known = [policy_level.name for policy_level in policy.levels]
     if level not in known:
-        raise InvalidSignalError(
-            f"ThresholdPolicy {threshold_policy_id} has no level {level!r}; it defines {sorted(known)}"
-        )
+        raise InvalidSignalError(f"SignalPolicy {signal_policy_id} has no level {level!r}; it defines {sorted(known)}")
 
 
 def create_signals(session: Session, signals: Sequence[Signal]) -> list[Signal]:
@@ -120,7 +118,7 @@ def create_signals(session: Session, signals: Sequence[Signal]) -> list[Signal]:
 
     seen = set()
     for signal in signals:
-        _validate_level(session, signal.threshold_policy_id, signal.level)
+        _validate_level(session, signal.signal_policy_id, signal.level)
         if signal.prediction_id is None:
             continue
         if session.get(Prediction, signal.prediction_id) is None:
@@ -177,7 +175,7 @@ def delete_signal(session: Session, signal_id: int) -> None:
 
 def list_signals(
     session: Session,
-    threshold_policy_id: int | None = None,
+    signal_policy_id: int | None = None,
     prediction_id: int | None = None,
     org_unit: str | None = None,
     release_status: SignalReleaseStatus | None = None,
@@ -187,8 +185,8 @@ def list_signals(
     Filtering on ``releaseStatus=pending`` is the review queue.
     """
     statement = select(Signal)
-    if threshold_policy_id is not None:
-        statement = statement.where(Signal.threshold_policy_id == threshold_policy_id)
+    if signal_policy_id is not None:
+        statement = statement.where(Signal.signal_policy_id == signal_policy_id)
     if prediction_id is not None:
         statement = statement.where(Signal.prediction_id == prediction_id)
     if org_unit is not None:

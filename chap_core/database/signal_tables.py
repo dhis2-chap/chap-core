@@ -1,9 +1,9 @@
-"""Forecast signals and the threshold policies that generate them.
+"""Forecast signals and the signal policies that generate them.
 
 A signal is unverified. Releasing it for dissemination does not verify an event
 or assess its public-health risk; see docs/contributor/vocabulary.md.
 
-A :class:`ThresholdPolicy` is a named ladder of :class:`ThresholdLevel` tiers,
+A :class:`SignalPolicy` is a named ladder of :class:`SignalLevel` tiers,
 each pairing an outbreak threshold with the alarm threshold, the probability at which
 that tier fires. A :class:`~chap_core.database.tables.PredictionSetup`
 points at one policy, so a recurring forecast knows what counts as a signal.
@@ -28,8 +28,8 @@ from chap_core.database.base_tables import CREATED_BY_DESCRIPTION, DBModel, Peri
 from chap_core.database.dataset_tables import PydanticListType
 
 
-class ThresholdLevel(DBModel):
-    """One tier of a :class:`ThresholdPolicy`.
+class SignalLevel(DBModel):
+    """One tier of a :class:`SignalPolicy`.
 
     Stored inside the policy's JSON column, never as a row of its own.
     """
@@ -63,7 +63,7 @@ class ThresholdLevel(DBModel):
     @classmethod
     def _single_line(cls, params: ThresholdParams) -> ThresholdParams:
         if len(params.lines) != 1:
-            raise ValueError(f"A threshold level is judged against one threshold line, got {params.lines}")
+            raise ValueError(f"A signal level is judged against one threshold line, got {params.lines}")
         return params
 
     @property
@@ -72,8 +72,8 @@ class ThresholdLevel(DBModel):
         return str(self.threshold_params.type)
 
 
-class ThresholdPolicyBase(DBModel):
-    """Fields shared by every threshold-policy shape (DB row, read view, create body)."""
+class SignalPolicyBase(DBModel):
+    """Fields shared by every signal-policy shape (DB row, read view, create body)."""
 
     name: str = Field(description="Human-friendly name for the policy.")
     no_signal_output_code: str = Field(
@@ -82,9 +82,9 @@ class ThresholdPolicyBase(DBModel):
         description="Output code for the no-signal state. Must be non-empty and distinct from every level's code. "
         "For DHIS2 import, it must match the destination data element's value type or option set.",
     )
-    levels: list[ThresholdLevel] = Field(
+    levels: list[SignalLevel] = Field(
         default_factory=list,
-        sa_column=Column(PydanticListType(ThresholdLevel)),
+        sa_column=Column(PydanticListType(SignalLevel)),
         description="The tiers of this policy, ordered from least to most severe.",
     )
 
@@ -99,16 +99,16 @@ class ThresholdPolicyBase(DBModel):
         ]
 
 
-class ThresholdPolicy(ThresholdPolicyBase, table=True):
-    """Persisted threshold policy: a named set of threshold levels a prediction setup scores against."""
+class SignalPolicy(SignalPolicyBase, table=True):
+    """Persisted signal policy: a named set of signal levels a prediction setup scores against."""
 
     id: int | None = Field(primary_key=True, default=None, description="Primary key.")
     created_by: str | None = Field(default=None, description=CREATED_BY_DESCRIPTION)
     created: UtcDatetime | None = Field(default=None, description="Server-side timestamp when the policy was created.")
 
 
-class ThresholdPolicyRead(ThresholdPolicyBase):
-    """API read shape for a `ThresholdPolicy`."""
+class SignalPolicyRead(SignalPolicyBase):
+    """API read shape for a `SignalPolicy`."""
 
     id: int = Field(description="Primary key of the policy.")
     created: UtcDatetime | None = Field(description="Server-side timestamp when the policy was created.")
@@ -166,14 +166,14 @@ class SignalBase(DBModel):
 
     time_period: PeriodID = Field(description="Period the signal is about, e.g. `2024-07`.")
     org_unit: str = Field(description="Identifier of the org unit the signal is for.")
-    threshold_policy_id: int = Field(
-        foreign_key="thresholdpolicy.id",
+    signal_policy_id: int = Field(
+        foreign_key="signalpolicy.id",
         ondelete="RESTRICT",
         index=True,
-        description="Foreign key to the `ThresholdPolicy` whose level was breached.",
+        description="Foreign key to the `SignalPolicy` whose level was breached.",
     )
     level: str = Field(
-        description="Name of the `ThresholdLevel` that fired, e.g. `level_1` or `level_2`. "
+        description="Name of the `SignalLevel` that fired, e.g. `level_1` or `level_2`. "
         "Always one of the names on the referenced policy.",
     )
     prediction_id: int | None = Field(
@@ -213,7 +213,7 @@ class SignalRecord(SignalBase):
 
 
 class Signal(SignalRecord, table=True):
-    """One signal raised for a `(location, period)` against a level of a `ThresholdPolicy`.
+    """One signal raised for a `(location, period)` against a level of a `SignalPolicy`.
 
     A prediction raises at most one signal per org unit and period, carrying the most
     severe level breached.
@@ -243,14 +243,14 @@ class SignalRead(SignalRecord):
 # JSON names differ; drop these together with those routes.
 
 
-class AlertLevel(ThresholdLevel):
-    """Deprecated shape of a `ThresholdLevel`."""
+class AlertLevel(SignalLevel):
+    """Deprecated shape of a `SignalLevel`."""
 
     alarm_threshold: float = Field(ge=0.0, le=1.0, alias="exceedanceThreshold")
 
 
-class AlertPolicyRead(ThresholdPolicyRead):
-    """Deprecated shape of a `ThresholdPolicyRead`."""
+class AlertPolicyRead(SignalPolicyRead):
+    """Deprecated shape of a `SignalPolicyRead`."""
 
     no_signal_output_code: str = Field(alias="noAlertOutputCode")
     levels: list[AlertLevel]  # type: ignore[assignment]

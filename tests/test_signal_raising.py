@@ -20,7 +20,7 @@ from chap_core.time_period import PeriodRange
 
 def test_without_policy_creates_no_signals(signal_prediction):
     session, prediction = signal_prediction
-    prediction.threshold_policy_id = None
+    prediction.signal_policy_id = None
     session.commit()
     assert raise_signals_for_prediction(session, prediction.id) == []
     assert list_signals(session) == []
@@ -38,7 +38,7 @@ def test_most_severe_firing_level_per_cell(signal_prediction):
 
 def test_severity_uses_policy_order(signal_prediction):
     session, prediction = signal_prediction
-    policy = prediction.prediction_setup.threshold_policy
+    policy = prediction.prediction_setup.signal_policy
     policy.levels = list(reversed(policy.levels))
     session.commit()
     signals = raise_signals_for_prediction(session, prediction.id)
@@ -61,7 +61,7 @@ def test_thresholds_use_backtest_target_column(signal_prediction):
 @pytest.mark.parametrize("cutoff, fires", [(0.5, True), (0.5001, False)])
 def test_alarm_threshold_is_inclusive_but_samples_must_be_above_line(signal_prediction, cutoff, fires):
     session, prediction = signal_prediction
-    policy = prediction.prediction_setup.threshold_policy
+    policy = prediction.prediction_setup.signal_policy
     policy.levels = [policy.levels[0].model_copy(update={"alarm_threshold": cutoff})]
     session.commit()
     signals = raise_signals_for_prediction(session, prediction.id)
@@ -78,7 +78,7 @@ def test_missing_season_history_is_skipped_with_warning(signal_prediction, caplo
     with caplog.at_level(logging.WARNING):
         signals = raise_signals_for_prediction(session, prediction.id)
     assert [(a.org_unit, a.time_period) for a in signals] == [("A", "2024-02")]
-    assert "Skipping threshold level" in caplog.text
+    assert "Skipping signal level" in caplog.text
 
 
 def test_level_without_thresholds_fails_signal_raising(signal_prediction):
@@ -111,14 +111,14 @@ def _run_prediction(session, original, before_forecast=lambda: None):
 
 def test_run_prediction_keeps_the_policy_captured_at_start(signal_prediction):
     session, original = signal_prediction
-    policy_id = original.threshold_policy_id
+    policy_id = original.signal_policy_id
 
     def clear_setup_policy():
-        original.prediction_setup.threshold_policy = None
+        original.prediction_setup.signal_policy = None
         session.commit()
 
     prediction_id = _run_prediction(session, original, before_forecast=clear_setup_policy)
-    assert session.get(Prediction, prediction_id).threshold_policy_id == policy_id
+    assert session.get(Prediction, prediction_id).signal_policy_id == policy_id
     assert [a.level for a in list_signals(session, prediction_id=prediction_id)] == ["level_2"]
 
 

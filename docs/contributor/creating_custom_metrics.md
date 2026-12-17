@@ -159,10 +159,10 @@ proper scoring rules with an explicit direction. MAPE, for example, is rejected:
 minimised by systematically under-forecasting.
 
 Outbreak-detection metrics (sensitivity, PPV, kappa, ...) are not part of this registry.
-They score forecasts against a threshold policy, live in
+They score forecasts against a signal policy, live in
 `chap_core/assessment/outbreak_metrics/`, and are registered with
 `@binary_outbreak_metric` (a function of a `BinaryConfusion` with `tp`, `fp`, `fn`, `tn`) or
-`@categorical_outbreak_metric` (a function of the confusion matrix of threshold levels).
+`@categorical_outbreak_metric` (a function of the confusion matrix of signal levels).
 
 ### Comparing with a reference model
 

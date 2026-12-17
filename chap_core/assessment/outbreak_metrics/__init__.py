@@ -1,6 +1,6 @@
 """Outbreak metric plugin system.
 
-Outbreak metrics judge forecasts scored against the levels of a threshold policy, see
+Outbreak metrics judge forecasts scored against the levels of a signal policy, see
 :mod:`chap_core.assessment.outbreak_metrics.scoring`. They come in two kinds, each
 with its own registry:
 
@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class BinaryConfusion(BaseModel):
-    """Confusion counts of one threshold level over a set of cells."""
+    """Confusion counts of one signal level over a set of cells."""
 
     model_config = ConfigDict(frozen=True)
 

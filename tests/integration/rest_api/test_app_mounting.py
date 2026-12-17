@@ -150,7 +150,7 @@ class TestOpenAPITags:
             "Models",
             "Prediction Setups",
             "Signals",
-            "Threshold Policies",
+            "Signal Policies",
             "Alerts (deprecated)",
             "Visualizations",
             "Jobs",

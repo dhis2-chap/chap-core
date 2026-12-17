@@ -65,7 +65,7 @@ from chap_core.database.model_templates_and_config_tables import (
     chapkit_revision_conflict,
 )
 from chap_core.database.settings import SettingsManager
-from chap_core.database.signal_tables import Signal, SignalRead, SignalReleaseStatus, ThresholdPolicyRead
+from chap_core.database.signal_tables import Signal, SignalPolicyRead, SignalRead, SignalReleaseStatus
 from chap_core.database.tables import (
     Backtest,
     BacktestRead,
@@ -115,8 +115,8 @@ from chap_core.services import (
     prediction_monitoring_service,
     prediction_setup_service,
     selection_bias_service,
+    signal_policy_service,
     signal_service,
-    threshold_policy_service,
 )
 from chap_core.services.selection_bias_service import SelectionBias
 from chap_core.spatio_temporal_data.converters import observations_to_dataset
@@ -140,10 +140,10 @@ from ...data_models import (
     PredictionSetupUpdate,
     RunPredictionSetupRequest,
     SignalIdsResponse,
+    SignalPolicyCodesUpdate,
+    SignalPolicyCreate,
     SignalReleaseStatusRequest,
     SignalsCreate,
-    ThresholdPolicyCodesUpdate,
-    ThresholdPolicyCreate,
 )
 from ...leaderboard_models import (
     BacktestSpecificationRead,
@@ -1548,7 +1548,7 @@ def create_signals(request: SignalsCreate, session: Session = Depends(get_sessio
 )
 @api_experimental
 def list_signals(
-    threshold_policy_id: Annotated[int | None, Query(alias="thresholdPolicyId")] = None,
+    signal_policy_id: Annotated[int | None, Query(alias="signalPolicyId")] = None,
     prediction_id: Annotated[int | None, Query(alias="predictionId")] = None,
     org_unit: Annotated[str | None, Query(alias="orgUnit")] = None,
     release_status: Annotated[SignalReleaseStatus | None, Query(alias="releaseStatus")] = None,
@@ -1561,7 +1561,7 @@ def list_signals(
     """
     return signal_service.list_signals(
         session,
-        threshold_policy_id=threshold_policy_id,
+        signal_policy_id=signal_policy_id,
         prediction_id=prediction_id,
         org_unit=org_unit,
         release_status=release_status,
@@ -1644,19 +1644,19 @@ def set_signal_release_status(request: SignalReleaseStatusRequest, session: Sess
         raise HTTPException(status_code=422, detail=str(e)) from e
 
 
-# threshold policies
+# signal policies
 
 
 @router.post(
-    "/threshold-policies",
+    "/signal-policies",
     dependencies=[require(Permission.WRITE_SIGNALS)],
     response_model=DataBaseResponse,
-    tags=["Threshold Policies"],
+    tags=["Signal Policies"],
     summary="Define the tiers at which forecasts raise signals",
 )
 @api_experimental
-def create_threshold_policy(request: ThresholdPolicyCreate, session: Session = Depends(get_session)):
-    """Create a named ladder of threshold levels — `level_1` and `level_2`, for example — that a prediction setup can be pointed at.
+def create_signal_policy(request: SignalPolicyCreate, session: Session = Depends(get_session)):
+    """Create a named ladder of signal levels — `level_1` and `level_2`, for example — that a prediction setup can be pointed at.
 
     Each level pairs an outbreak threshold (the same strategy and parameters
     `POST /v1/analytics/thresholds` takes, with a single threshold line) with the
@@ -1669,63 +1669,63 @@ def create_threshold_policy(request: ThresholdPolicyCreate, session: Session = D
     Each level may include a free-text `responseAction` describing what to do when it fires.
     """
     try:
-        policy = threshold_policy_service.create_threshold_policy(
+        policy = signal_policy_service.create_signal_policy(
             session, name=request.name, levels=request.levels, no_signal_output_code=request.no_signal_output_code
         )
-    except threshold_policy_service.InvalidThresholdPolicyError as e:
+    except signal_policy_service.InvalidSignalPolicyError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     if policy.id is None:
-        raise HTTPException(status_code=500, detail="ThresholdPolicy creation produced no id")
+        raise HTTPException(status_code=500, detail="SignalPolicy creation produced no id")
     return DataBaseResponse(id=policy.id)
 
 
 @router.get(
-    "/threshold-policies",
+    "/signal-policies",
     dependencies=[require(Permission.READ_SIGNALS)],
-    response_model=list[ThresholdPolicyRead],
-    tags=["Threshold Policies"],
-    summary="Browse saved threshold policies",
+    response_model=list[SignalPolicyRead],
+    tags=["Signal Policies"],
+    summary="Browse saved signal policies",
 )
 @api_experimental
-def list_threshold_policies(session: Session = Depends(get_session)):
-    """List every threshold policy, so a UI can offer them when configuring a prediction setup."""
-    return threshold_policy_service.list_threshold_policies(session)
+def list_signal_policies(session: Session = Depends(get_session)):
+    """List every signal policy, so a UI can offer them when configuring a prediction setup."""
+    return signal_policy_service.list_signal_policies(session)
 
 
 @router.get(
-    "/threshold-policies/{thresholdPolicyId}",
+    "/signal-policies/{signalPolicyId}",
     dependencies=[require(Permission.READ_SIGNALS)],
-    response_model=ThresholdPolicyRead,
-    tags=["Threshold Policies"],
-    summary="View one threshold policy and its levels",
+    response_model=SignalPolicyRead,
+    tags=["Signal Policies"],
+    summary="View one signal policy and its levels",
 )
 @api_experimental
-def get_threshold_policy(
-    threshold_policy_id: Annotated[int, Path(alias="thresholdPolicyId")],
+def get_signal_policy(
+    signal_policy_id: Annotated[int, Path(alias="signalPolicyId")],
     session: Session = Depends(get_session),
 ):
     """Read a policy's levels, including their current response actions.
 
-    Resolve a signal's action using its `thresholdPolicyId` and `level` name.
+    Resolve a signal's action using its `signalPolicyId` and `level` name.
     404 if the id is unknown.
     """
     try:
-        return threshold_policy_service.get_threshold_policy(session, threshold_policy_id)
-    except threshold_policy_service.ThresholdPolicyNotFoundError as e:
+        return signal_policy_service.get_signal_policy(session, signal_policy_id)
+    except signal_policy_service.SignalPolicyNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
 
 
 @router.patch(
-    "/threshold-policies/{thresholdPolicyId}",
+    "/signal-policies/{signalPolicyId}",
     dependencies=[require(Permission.WRITE_SIGNALS)],
-    response_model=ThresholdPolicyRead,
-    tags=["Threshold Policies"],
+    response_model=SignalPolicyRead,
+    tags=["Signal Policies"],
     summary="Update a policy's output codes and response actions",
 )
 @api_experimental
-def update_threshold_policy_codes(
-    threshold_policy_id: Annotated[int, Path(alias="thresholdPolicyId")],
-    request: ThresholdPolicyCodesUpdate,
+def update_signal_policy_codes(
+    signal_policy_id: Annotated[int, Path(alias="signalPolicyId")],
+    request: SignalPolicyCodesUpdate,
     session: Session = Depends(get_session),
 ):
     """Update codes and response actions by level name. Existing signals resolve to the current values through their policy.
@@ -1737,28 +1737,28 @@ def update_threshold_policy_codes(
     422 for unknown levels or invalid codes. Invalid updates leave the policy unchanged.
     """
     try:
-        return threshold_policy_service.update_threshold_policy_codes(
+        return signal_policy_service.update_signal_policy_codes(
             session,
-            threshold_policy_id,
+            signal_policy_id,
             request.level_output_codes,
             request.level_response_actions,
             request.no_signal_output_code,
         )
-    except threshold_policy_service.ThresholdPolicyNotFoundError as e:
+    except signal_policy_service.SignalPolicyNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
-    except threshold_policy_service.InvalidThresholdPolicyError as e:
+    except signal_policy_service.InvalidSignalPolicyError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
 
 @router.delete(
-    "/threshold-policies/{thresholdPolicyId}",
+    "/signal-policies/{signalPolicyId}",
     dependencies=[require(Permission.DELETE_SIGNALS)],
-    tags=["Threshold Policies"],
-    summary="Remove a threshold policy",
+    tags=["Signal Policies"],
+    summary="Remove a signal policy",
 )
 @api_experimental
-def delete_threshold_policy(
-    threshold_policy_id: Annotated[int, Path(alias="thresholdPolicyId")],
+def delete_signal_policy(
+    signal_policy_id: Annotated[int, Path(alias="signalPolicyId")],
     session: Session = Depends(get_session),
 ):
     """Delete a policy no prediction setup points at.
@@ -1767,10 +1767,10 @@ def delete_threshold_policy(
     lose the definition of what counts as a signal. 404 if the id is unknown.
     """
     try:
-        threshold_policy_service.delete_threshold_policy(session, threshold_policy_id)
-    except threshold_policy_service.ThresholdPolicyNotFoundError as e:
+        signal_policy_service.delete_signal_policy(session, signal_policy_id)
+    except signal_policy_service.SignalPolicyNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
-    except threshold_policy_service.ThresholdPolicyInUseError as e:
+    except signal_policy_service.SignalPolicyInUseError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     return {"message": "deleted"}
 
@@ -1795,8 +1795,8 @@ def create_prediction_setup(
     backtest is missing, 409 if it already has a setup, 422 if the cron expression or
     quantile targets are malformed.
     """
-    if request.threshold_policy_id is not None:
-        ensure(http_request, Permission.WRITE_SIGNALS, "attaches a threshold policy")
+    if request.signal_policy_id is not None:
+        ensure(http_request, Permission.WRITE_SIGNALS, "attaches a signal policy")
     try:
         setup = prediction_setup_service.create_prediction_setup(
             session,
@@ -1805,11 +1805,11 @@ def create_prediction_setup(
             schedule_cron_expression=request.schedule_cron_expression,
             schedule_enabled=request.schedule_enabled,
             quantile_targets=request.quantile_targets,
-            threshold_policy_id=request.threshold_policy_id,
+            signal_policy_id=request.signal_policy_id,
         )
     except prediction_setup_service.BacktestNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
-    except prediction_setup_service.ThresholdPolicyNotFoundError as e:
+    except prediction_setup_service.SignalPolicyNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except prediction_setup_service.DuplicateSetupError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
@@ -1921,13 +1921,13 @@ def update_prediction_setup(
     the id is unknown, 422 if the new values are malformed.
     """
     update_data = request.model_dump(exclude_unset=True, by_alias=False)
-    if "threshold_policy_id" in update_data:
-        ensure(http_request, Permission.WRITE_SIGNALS, "changes the threshold policy")
+    if "signal_policy_id" in update_data:
+        ensure(http_request, Permission.WRITE_SIGNALS, "changes the signal policy")
     try:
         return prediction_setup_service.update_prediction_setup(session, prediction_setup_id, update_data)
     except prediction_setup_service.PredictionSetupNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
-    except prediction_setup_service.ThresholdPolicyNotFoundError as e:
+    except prediction_setup_service.SignalPolicyNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except prediction_setup_service.InvalidSetupError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e

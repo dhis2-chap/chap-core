@@ -1,6 +1,6 @@
-"""Score a backtest's forecasts against the levels of a threshold policy.
+"""Score a backtest's forecasts against the levels of a signal policy.
 
-Each level of an :class:`~chap_core.database.signal_tables.ThresholdPolicy` is judged as
+Each level of an :class:`~chap_core.database.signal_tables.SignalPolicy` is judged as
 its own binary classifier: a cell ``(location, time_period, horizon_distance)`` is an
 outbreak at that level when the observed cases exceed the level's threshold, and is
 signaled when the fraction of forecast samples above the threshold reaches the level's
@@ -35,12 +35,12 @@ from chap_core.time_period import TimePeriod
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from chap_core.database.signal_tables import ThresholdLevel
+    from chap_core.database.signal_tables import SignalLevel
 
 _CELL = ["location", "time_period", "horizon_distance"]
 
 
-def label_cells(observations: pd.DataFrame, forecasts: pd.DataFrame, levels: list[ThresholdLevel]) -> pd.DataFrame:
+def label_cells(observations: pd.DataFrame, forecasts: pd.DataFrame, levels: list[SignalLevel]) -> pd.DataFrame:
     """Label every scored cell as outbreak and signal at every level of a policy.
 
     Args:
@@ -105,7 +105,7 @@ def _period_start(period_id: str, back: int = 0) -> datetime:
     return start
 
 
-def _thresholds(observations: pd.DataFrame, cells: pd.DataFrame, levels: list[ThresholdLevel]) -> pd.DataFrame:
+def _thresholds(observations: pd.DataFrame, cells: pd.DataFrame, levels: list[SignalLevel]) -> pd.DataFrame:
     """Every level's threshold per ``(location, time_period, split)``, from the observations before each split.
 
     ``cells`` is the output of :func:`_splits`.
@@ -129,9 +129,7 @@ def _thresholds(observations: pd.DataFrame, cells: pd.DataFrame, levels: list[Th
     return pd.concat(frames, ignore_index=True)
 
 
-def _level_thresholds(
-    historical_observations: pd.DataFrame, period_ids: list[str], level: ThresholdLevel
-) -> pd.DataFrame:
+def _level_thresholds(historical_observations: pd.DataFrame, period_ids: list[str], level: SignalLevel) -> pd.DataFrame:
     """One level's threshold per ``(location, time_period)``, from its registered strategy."""
     strategy_cls = get_threshold_strategy(level.threshold_strategy)
     if strategy_cls is None:

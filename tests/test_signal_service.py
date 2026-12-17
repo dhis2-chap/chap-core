@@ -16,11 +16,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel
 
 from chap_core.assessment.thresholds.params import SeasonalParams
-from chap_core.database.signal_tables import Signal, SignalReleaseStatus, ThresholdLevel
+from chap_core.database.signal_tables import Signal, SignalReleaseStatus, SignalLevel
 from chap_core.database.dataset_tables import DataSet
 from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelTemplateDB
 from chap_core.database.tables import Prediction
-from chap_core.services.threshold_policy_service import create_threshold_policy
+from chap_core.services.signal_policy_service import create_signal_policy
 from chap_core.services.signal_service import (
     SignalReleasedError,
     SignalNotFoundError,
@@ -37,17 +37,17 @@ from chap_core.services.signal_service import (
 def policy_id(engine):
     """A two-tier policy to raise signals against."""
     with Session(engine) as session:
-        policy = create_threshold_policy(
+        policy = create_signal_policy(
             session,
             name="ladder",
             levels=[
-                ThresholdLevel(
+                SignalLevel(
                     name="level_1",
                     output_code="1",
                     threshold_params=SeasonalParams(type="seasonal", std_multiplier=1.0),
                     alarm_threshold=0.3,
                 ),
-                ThresholdLevel(
+                SignalLevel(
                     name="level_2",
                     output_code="2",
                     threshold_params=SeasonalParams(type="seasonal", std_multiplier=3.0),
@@ -96,7 +96,7 @@ def _signal(
     prediction_id: int | None = None,
 ) -> Signal:
     return Signal(
-        time_period=period, org_unit=org_unit, threshold_policy_id=policy_id, level=level, prediction_id=prediction_id
+        time_period=period, org_unit=org_unit, signal_policy_id=policy_id, level=level, prediction_id=prediction_id
     )
 
 
@@ -120,7 +120,7 @@ def test_a_level_the_policy_does_not_define_is_rejected(engine, policy_id):
 
 def test_an_unknown_policy_is_rejected(engine):
     with Session(engine) as session:
-        with pytest.raises(InvalidSignalError, match="ThresholdPolicy 99999 not found"):
+        with pytest.raises(InvalidSignalError, match="SignalPolicy 99999 not found"):
             create_signals(session, [_signal(99999)])
 
 
@@ -185,7 +185,7 @@ def test_list_filters_narrow_the_result(engine, policy_id):
         )
         assert len(list_signals(session)) == 2
         assert [a.org_unit for a in list_signals(session, org_unit="B")] == ["B"]
-        assert list_signals(session, threshold_policy_id=99999) == []
+        assert list_signals(session, signal_policy_id=99999) == []
 
 
 def test_pending_filter_is_the_review_queue(engine, policy_id):
@@ -322,5 +322,5 @@ def test_the_database_refuses_to_delete_a_prediction_with_signals(engine, policy
 def test_the_review_queue_columns_are_indexed(engine):
     """The indexes are declared on the model, since the migration skips a table `create_all` already made."""
     indexed = {tuple(index["column_names"]) for index in inspect(engine).get_indexes("signal")}
-    assert ("threshold_policy_id",) in indexed
+    assert ("signal_policy_id",) in indexed
     assert ("release_status",) in indexed

@@ -24,7 +24,7 @@ def test_alert_routes_use_the_old_names_and_share_data_with_the_signal_routes(cl
     policy = client.get(f"/v1/crud/alert-policies/{policy_id}").json()
     assert policy["noAlertOutputCode"] == "GREEN"
     assert policy["levels"][0]["exceedanceThreshold"] == 0.8
-    assert client.get(f"/v1/crud/threshold-policies/{policy_id}").json()["levels"][0]["alarmThreshold"] == 0.8
+    assert client.get(f"/v1/crud/signal-policies/{policy_id}").json()["levels"][0]["alarmThreshold"] == 0.8
 
     alert = {"alertPolicyId": policy_id, "orgUnit": "A", "timePeriod": "2024-07", "level": "level_1"}
     created = client.post("/v1/crud/alerts", json={"alerts": [alert]})
@@ -64,13 +64,13 @@ def test_prediction_setup_accepts_and_serves_the_old_policy_field(override_sessi
     )
     assert response.status_code == 200, response.text
     setup = client.get(f"/v1/crud/prediction-setups/{response.json()['id']}").json()
-    assert setup["thresholdPolicy"]["id"] == policy_id
+    assert setup["signalPolicy"]["id"] == policy_id
     assert setup["alertPolicy"]["levels"][0]["exceedanceThreshold"] == 0.8
 
     detached = client.patch(f"/v1/crud/prediction-setups/{setup['id']}", json={"alertPolicyId": None})
     assert detached.json()["alertPolicy"] is None
 
     metrics_url = f"/v1/analytics/backtests/{backtest_id}/outbreak-metrics"
-    old, new = (client.get(metrics_url, params={name: policy_id}) for name in ("alertPolicyId", "thresholdPolicyId"))
+    old, new = (client.get(metrics_url, params={name: policy_id}) for name in ("alertPolicyId", "signalPolicyId"))
     assert (old.status_code, old.json()) == (new.status_code, new.json())
     assert client.get(metrics_url).status_code == 422

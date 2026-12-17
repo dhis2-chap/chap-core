@@ -341,10 +341,10 @@ def run_prediction(
     # NOTE: model_id arg from the user is actually the model's unique name identifier
     status_logger.info(f"Starting prediction for model '{model_id}' on dataset ID {dataset_id}")
 
-    threshold_policy_id = None
+    signal_policy_id = None
     if prediction_setup_id is not None:
-        threshold_policy_id = session.session.exec(
-            select(PredictionSetup.threshold_policy_id).where(PredictionSetup.id == prediction_setup_id)
+        signal_policy_id = session.session.exec(
+            select(PredictionSetup.signal_policy_id).where(PredictionSetup.id == prediction_setup_id)
         ).one()
 
     dataset, target_column = load_masked_dataset(session.session, int(dataset_id))
@@ -370,12 +370,12 @@ def run_prediction(
         name,
         configured_model.id,
         prediction_setup_id=prediction_setup_id,
-        threshold_policy_id=threshold_policy_id,
+        signal_policy_id=signal_policy_id,
     )
     assert db_id is not None
     status_logger.info(f"Prediction completed successfully. Results saved with ID {db_id}")
     if prediction_setup_id is not None:
-        # Baselines first: they never raise, so a failing threshold policy still fails the job
+        # Baselines first: they never raise, so a failing signal policy still fails the job
         # but no longer leaves the prediction without the baseline forecasts monitoring compares it with.
         _predict_baselines(session, dataset, dataset_id, n_periods, name, db_id, future_weather_provider)
         raise_signals_for_prediction(session.session, db_id)

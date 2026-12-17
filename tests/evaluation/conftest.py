@@ -524,16 +524,16 @@ def signal_history():
 def signal_levels():
     """Two-level ladder on the seasonal channel: level_1 above the mean, level_2 above mean + 1 std."""
     from chap_core.assessment.thresholds.params import SeasonalParams
-    from chap_core.database.signal_tables import ThresholdLevel
+    from chap_core.database.signal_tables import SignalLevel
 
     return [
-        ThresholdLevel(
+        SignalLevel(
             name="level_1",
             output_code="1",
             threshold_params=SeasonalParams(type="seasonal", std_multiplier=0.0),
             alarm_threshold=0.5,
         ),
-        ThresholdLevel(
+        SignalLevel(
             name="level_2",
             output_code="2",
             threshold_params=SeasonalParams(type="seasonal", std_multiplier=1.0),

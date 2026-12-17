@@ -58,7 +58,7 @@ def upgrade() -> None:
     # create_all runs before Alembic. Remove only empty tables it created under
     # the new names, then rename the originals so IDs and references survive.
     conn = op.get_bind()
-    for table_name in ("signal", "thresholdpolicy"):
+    for table_name in ("signal", "signalpolicy"):
         if has_table(table_name):
             table = sa.table(table_name, sa.column("id"))
             if conn.execute(sa.select(table.c.id).limit(1)).first() is not None:
@@ -69,45 +69,45 @@ def upgrade() -> None:
                 )
                 return
     for table_name in ("prediction", "predictionsetup"):
-        constraint = foreign_key_name(table_name, "thresholdpolicy")
+        constraint = foreign_key_name(table_name, "signalpolicy")
         if constraint is not None:
             op.drop_constraint(constraint, table_name, type_="foreignkey")
     if has_table("signal"):
         op.drop_table("signal")
-    if has_table("thresholdpolicy"):
-        op.drop_table("thresholdpolicy")
+    if has_table("signalpolicy"):
+        op.drop_table("signalpolicy")
 
-    op.rename_table("alertpolicy", "thresholdpolicy")
+    op.rename_table("alertpolicy", "signalpolicy")
     op.rename_table("alert", "signal")
     for table_name in ("prediction", "predictionsetup", "signal"):
-        rename_column(table_name, "alert_policy_id", "threshold_policy_id")
-    rename_column("thresholdpolicy", "no_alert_output_code", "no_signal_output_code")
+        rename_column(table_name, "alert_policy_id", "signal_policy_id")
+    rename_column("signalpolicy", "no_alert_output_code", "no_signal_output_code")
     rename_column("signal", "approved", "release_status")
     rename_column("signal", "approved_by", "reviewed_by")
     rename_column("signal", "approved_at", "reviewed_at")
-    rename_levels("thresholdpolicy", "exceedance_threshold", "alarm_threshold")
+    rename_levels("signalpolicy", "exceedance_threshold", "alarm_threshold")
     op.execute(
         "UPDATE signal SET release_status = CASE release_status "
         "WHEN 'approved' THEN 'released' WHEN 'declined' THEN 'withheld' ELSE release_status END"
     )
-    rename_signal_indexes("alert", "signal", "alert_policy_id", "threshold_policy_id", "approved", "release_status")
+    rename_signal_indexes("alert", "signal", "alert_policy_id", "signal_policy_id", "approved", "release_status")
 
 
 def downgrade() -> None:
     if has_table("alertpolicy"):
         # The upgrade skipped the rename, so the old tables are still in place.
         return
-    rename_levels("thresholdpolicy", "alarm_threshold", "exceedance_threshold")
+    rename_levels("signalpolicy", "alarm_threshold", "exceedance_threshold")
     op.execute(
         "UPDATE signal SET release_status = CASE release_status "
         "WHEN 'released' THEN 'approved' WHEN 'withheld' THEN 'declined' ELSE release_status END"
     )
     op.rename_table("signal", "alert")
-    op.rename_table("thresholdpolicy", "alertpolicy")
+    op.rename_table("signalpolicy", "alertpolicy")
     for table_name in ("prediction", "predictionsetup", "alert"):
-        rename_column(table_name, "threshold_policy_id", "alert_policy_id")
+        rename_column(table_name, "signal_policy_id", "alert_policy_id")
     rename_column("alertpolicy", "no_signal_output_code", "no_alert_output_code")
     rename_column("alert", "release_status", "approved")
     rename_column("alert", "reviewed_by", "approved_by")
     rename_column("alert", "reviewed_at", "approved_at")
-    rename_signal_indexes("signal", "alert", "threshold_policy_id", "alert_policy_id", "release_status", "approved")
+    rename_signal_indexes("signal", "alert", "signal_policy_id", "alert_policy_id", "release_status", "approved")

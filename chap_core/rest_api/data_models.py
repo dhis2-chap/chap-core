@@ -21,7 +21,7 @@ from chap_core.database.model_templates_and_config_tables import (
     ModelTemplateMetaData,
     ModelTemplateRole,
 )
-from chap_core.database.signal_tables import SignalBase, SignalReleaseStatus, ThresholdLevel, ThresholdPolicyBase
+from chap_core.database.signal_tables import SignalBase, SignalLevel, SignalPolicyBase, SignalReleaseStatus
 from chap_core.database.tables import (
     BacktestBase,
     DataSetMeta,
@@ -490,21 +490,21 @@ class BacktestUpdate(DBModel):
     name: str | None = Field(default=None, description="New human-friendly name; `None` leaves it unchanged.")
 
 
-class ThresholdPolicyCreate(ThresholdPolicyBase):
-    """Request body for creating a threshold policy.
+class SignalPolicyCreate(SignalPolicyBase):
+    """Request body for creating a signal policy.
 
     Redeclares `levels` as required with at least one entry, so an empty ladder is
     a schema error rather than something the service has to catch.
     """
 
-    levels: list[ThresholdLevel] = Field(
+    levels: list[SignalLevel] = Field(
         min_length=1,
         description="The tiers of this policy, e.g. a `level_1` level and a `level_2` level. "
         "Names must be unique within a policy. Omitted output codes default to `1`, `2`, etc. in level order.",
     )
 
 
-class ThresholdPolicyCodesUpdate(DBModel):
+class SignalPolicyCodesUpdate(DBModel):
     """Change output codes and response actions without changing the policy's ladder."""
 
     model_config = ConfigDict(extra="forbid")  # type: ignore[assignment]
@@ -557,10 +557,10 @@ class SignalIdsResponse(DBModel):
 
 
 def _accept_alert_policy_id(data):
-    """Read the deprecated `alertPolicyId` as `thresholdPolicyId`, for clients from before the rename to signals."""
-    if isinstance(data, dict) and "alertPolicyId" in data and "thresholdPolicyId" not in data:
+    """Read the deprecated `alertPolicyId` as `signalPolicyId`, for clients from before the rename to signals."""
+    if isinstance(data, dict) and "alertPolicyId" in data and "signalPolicyId" not in data:
         data = dict(data)
-        data["thresholdPolicyId"] = data.pop("alertPolicyId")
+        data["signalPolicyId"] = data.pop("alertPolicyId")
     return data
 
 
@@ -569,9 +569,9 @@ class PredictionSetupCreate(DBModel):
 
     backtest_id: int = Field(description="Foreign key to the parent `Backtest` the setup will run forward in time.")
     name: str = Field(description="Human-friendly name for the setup.")
-    threshold_policy_id: int | None = Field(
+    signal_policy_id: int | None = Field(
         default=None,
-        description="Foreign key to the `ThresholdPolicy` the setup raises signals against; `None` means no signaling. "
+        description="Foreign key to the `SignalPolicy` the setup raises signals against; `None` means no signaling. "
         "`alertPolicyId` is accepted as a deprecated alias.",
     )
     _alert_policy_id = model_validator(mode="before")(_accept_alert_policy_id)
@@ -602,9 +602,9 @@ class PredictionSetupUpdate(DBModel):
     quantile_targets: list[QuantileTarget] | None = Field(
         default=None, description="New full quantile-targets list; `None` leaves it unchanged."
     )
-    threshold_policy_id: int | None = Field(
+    signal_policy_id: int | None = Field(
         default=None,
-        description="New threshold policy to raise signals against. Omitted leaves it unchanged; "
+        description="New signal policy to raise signals against. Omitted leaves it unchanged; "
         "an explicit null detaches the policy. `alertPolicyId` is accepted as a deprecated alias.",
     )
     _alert_policy_id = model_validator(mode="before")(_accept_alert_policy_id)

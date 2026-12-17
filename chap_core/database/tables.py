@@ -20,7 +20,7 @@ from chap_core.database.model_templates_and_config_tables import (
     ModelTemplateDB,
     ModelTemplateRole,
 )
-from chap_core.database.signal_tables import AlertPolicyRead, ThresholdPolicy, ThresholdPolicyRead
+from chap_core.database.signal_tables import AlertPolicyRead, SignalPolicy, SignalPolicyRead
 from chap_core.i18n import gettext
 
 
@@ -355,13 +355,13 @@ class PredictionSetup(DBModel, table=True):
         sa_column=Column(PydanticListType(QuantileTarget)),
         description="Where to push each quantile of the predictive distribution.",
     )
-    threshold_policy_id: int | None = Field(
+    signal_policy_id: int | None = Field(
         default=None,
-        foreign_key="thresholdpolicy.id",
+        foreign_key="signalpolicy.id",
         ondelete="RESTRICT",
-        description="Foreign key to the `ThresholdPolicy` this setup raises signals against; `None` means no signaling.",
+        description="Foreign key to the `SignalPolicy` this setup raises signals against; `None` means no signaling.",
     )
-    threshold_policy: ThresholdPolicy | None = Relationship()
+    signal_policy: SignalPolicy | None = Relationship()
     predictions: list["Prediction"] = Relationship(back_populates="prediction_setup")
     observations: list["PredictionSetupObservation"] = Relationship(cascade_delete=True)
 
@@ -413,22 +413,22 @@ class PredictionSetupRead(DBModel):
     quantile_targets: list[QuantileTarget] = Field(
         description="Where to push each quantile of the predictive distribution."
     )
-    threshold_policy: ThresholdPolicyRead | None = Field(
-        default=None, description="Threshold policy this setup raises signals against; `None` means no signaling."
+    signal_policy: SignalPolicyRead | None = Field(
+        default=None, description="Signal policy this setup raises signals against; `None` means no signaling."
     )
 
     # Served under its old name and shape too, so clients from before the rename to
     # signals keep working. The schema flag marks it deprecated without a warning per response.
     @computed_field(  # type: ignore[prop-decorator]
         alias="alertPolicy",
-        description="Deprecated alias for `thresholdPolicy`, with the old field names.",
+        description="Deprecated alias for `signalPolicy`, with the old field names.",
         json_schema_extra={"deprecated": True},
     )
     @property
     def alert_policy(self) -> AlertPolicyRead | None:
-        if self.threshold_policy is None:
+        if self.signal_policy is None:
             return None
-        return AlertPolicyRead.model_validate(self.threshold_policy.model_dump())
+        return AlertPolicyRead.model_validate(self.signal_policy.model_dump())
 
 
 class MonitoringSource(StrEnum):
@@ -533,11 +533,11 @@ class PredictionBase(DBModel):
         nullable=True,
         description="Foreign key to the `PredictionSetup` that triggered the run, if any.",
     )
-    threshold_policy_id: int | None = Field(
+    signal_policy_id: int | None = Field(
         default=None,
-        foreign_key="thresholdpolicy.id",
+        foreign_key="signalpolicy.id",
         ondelete="RESTRICT",
-        description="Threshold policy captured when the run started; `None` means no policy was recorded.",
+        description="Signal policy captured when the run started; `None` means no policy was recorded.",
     )
     model_id: str = Field(description="Name of the configured model that produced the prediction.")
     n_periods: int = Field(description="Number of periods the model was asked to forecast.")
@@ -578,7 +578,7 @@ class Prediction(PredictionBase, table=True):
         cascade_delete=True,
         sa_relationship_kwargs={"foreign_keys": "[Prediction.baseline_for_prediction_id]"},
     )
-    threshold_policy: ThresholdPolicy | None = Relationship()
+    signal_policy: SignalPolicy | None = Relationship()
 
 
 class PredictionInfo(PredictionBase):
@@ -592,12 +592,12 @@ class PredictionInfo(PredictionBase):
 
     @computed_field(  # type: ignore[prop-decorator]
         alias="alertPolicyId",
-        description="Deprecated alias for `thresholdPolicyId`.",
+        description="Deprecated alias for `signalPolicyId`.",
         json_schema_extra={"deprecated": True},
     )
     @property
     def alert_policy_id(self) -> int | None:
-        return self.threshold_policy_id
+        return self.signal_policy_id
 
 
 # PredictionInfo = PredictionBase.get_read_class()

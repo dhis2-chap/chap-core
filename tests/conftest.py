@@ -511,7 +511,7 @@ def signal_prediction():
     from sqlmodel import Session
 
     from chap_core.assessment.thresholds.params import PercentileParams
-    from chap_core.database.signal_tables import ThresholdLevel, ThresholdPolicy
+    from chap_core.database.signal_tables import SignalLevel, SignalPolicy
     from chap_core.database.database import SessionWrapper
     from chap_core.database.model_template_seed import seed_builtin_models
     from chap_core.database.dataset_tables import DataSet, Observation
@@ -543,16 +543,16 @@ def signal_prediction():
                 for month in range(1, 13)
             ],
         )
-        policy = ThresholdPolicy(
-            name="threshold-policy",
+        policy = SignalPolicy(
+            name="signal-policy",
             levels=[
-                ThresholdLevel(
+                SignalLevel(
                     name="level_1",
                     output_code="1",
                     threshold_params=PercentileParams(type="percentile", quantile=0.5),
                     alarm_threshold=0.5,
                 ),
-                ThresholdLevel(
+                SignalLevel(
                     name="level_2",
                     output_code="2",
                     threshold_params=PercentileParams(type="percentile", quantile=1.0),
@@ -574,14 +574,14 @@ def signal_prediction():
         session.add(backtest)
         session.flush()
         setup = PredictionSetup(
-            name="signal-setup", backtest_id=backtest.id, configured_model_id=model.id, threshold_policy=policy
+            name="signal-setup", backtest_id=backtest.id, configured_model_id=model.id, signal_policy=policy
         )
         prediction = Prediction(
             dataset_id=dataset.id,
             model_id=model.name,
             model_db_id=model.id,
             prediction_setup=setup,
-            threshold_policy_id=policy.id,
+            signal_policy_id=policy.id,
             n_periods=2,
             name="signal-prediction",
             created=datetime.datetime.now(),
@@ -645,7 +645,7 @@ def legacy_signal_database(engine, signal_prediction):
     from chap_core.database.signal_tables import Signal, SignalReleaseStatus
 
     source, prediction = signal_prediction
-    policy = prediction.threshold_policy
+    policy = prediction.signal_policy
     # These are user-defined names in old deployments and must not be rewritten.
     policy.levels = [
         level.model_copy(update={"name": name})
@@ -655,7 +655,7 @@ def legacy_signal_database(engine, signal_prediction):
     for forecast, status in zip(prediction.forecasts, SignalReleaseStatus, strict=True):
         source.add(
             Signal(
-                threshold_policy_id=policy.id,
+                signal_policy_id=policy.id,
                 prediction_id=prediction.id,
                 org_unit=forecast.org_unit,
                 time_period=forecast.period,
@@ -677,7 +677,7 @@ def legacy_signal_database(engine, signal_prediction):
             rows = source.execute(sa.select(table)).mappings().all()
             if rows:
                 conn.execute(table.insert(), [dict(row) for row in rows])
-    tables = [SQLModel.metadata.tables[name] for name in ("signal", "thresholdpolicy", "prediction", "predictionsetup")]
+    tables = [SQLModel.metadata.tables[name] for name in ("signal", "signalpolicy", "prediction", "predictionsetup")]
     with engine.connect() as conn:
         expected = {
             table.name: conn.execute(sa.select(table).order_by(table.c.id)).mappings().all() for table in tables

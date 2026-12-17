@@ -50,7 +50,7 @@ _COLUMNS_ADDED_BY_MIGRATIONS = [
     ("configuredmodeldb", "is_live"),
     ("prediction", "prediction_setup_id"),
     ("prediction", "baseline_for_prediction_id"),
-    ("prediction", "threshold_policy_id"),
+    ("prediction", "signal_policy_id"),
     ("backtest", "max_horizon_distance"),
     ("backtest", "specification_id"),
     ("backtest", "chap_version"),
@@ -66,7 +66,7 @@ _TABLES_ADDED_BY_MIGRATIONS = [
     "predictionsetupobservation",
     "backendsettings",
     "predictionsetup",
-    "thresholdpolicy",
+    "signalpolicy",
     "specificationbaseline",
     "backtestspecification",
 ]
@@ -697,30 +697,30 @@ def test_prediction_alert_policy_migration_clears_startup_placeholders(engine, s
 
     command.upgrade(cfg, "head")
     with engine.begin() as conn:
-        assert conn.execute(sa.text("SELECT threshold_policy_id FROM prediction")).scalar_one() is None
+        assert conn.execute(sa.text("SELECT signal_policy_id FROM prediction")).scalar_one() is None
     foreign_keys = sa.inspect(engine).get_foreign_keys("prediction")
-    assert any(fk["referred_table"] == "thresholdpolicy" for fk in foreign_keys)
+    assert any(fk["referred_table"] == "signalpolicy" for fk in foreign_keys)
 
 
 @pytest.mark.parametrize("generic_migration_ran_first", [False, True])
 def test_alert_policy_output_codes_migration(engine, signal_prediction, generic_migration_ran_first):
     from alembic import command
-    from chap_core.database.signal_tables import Signal, ThresholdPolicy
-    from chap_core.services.threshold_policy_service import get_threshold_policy
+    from chap_core.database.signal_tables import Signal, SignalPolicy
+    from chap_core.services.signal_policy_service import get_signal_policy
     from sqlmodel import Session, select
 
     _, prediction = signal_prediction
-    original = prediction.prediction_setup.threshold_policy
+    original = prediction.prediction_setup.signal_policy
     with engine.begin() as conn:
         conn.execute(sa.text("DROP SCHEMA public CASCADE"))
         conn.execute(sa.text("CREATE SCHEMA public"))
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        policy = ThresholdPolicy.model_validate(original.model_dump(exclude={"id"}))
+        policy = SignalPolicy.model_validate(original.model_dump(exclude={"id"}))
         session.add(policy)
         session.flush()
         policy_id = policy.id
-        session.add(Signal(time_period="2024-01", org_unit="A", threshold_policy_id=policy_id, level="level_2"))
+        session.add(Signal(time_period="2024-01", org_unit="A", signal_policy_id=policy_id, level="level_2"))
         session.commit()
 
     cfg = _make_alembic_cfg(engine)
@@ -735,7 +735,7 @@ def test_alert_policy_output_codes_migration(engine, signal_prediction, generic_
 
     command.upgrade(cfg, "head")
     with Session(engine) as session:
-        policy = get_threshold_policy(session, policy_id)
+        policy = get_signal_policy(session, policy_id)
         assert policy.no_signal_output_code == "0"
         assert [level.output_code for level in policy.levels] == ["1", "2"]
         assert [level.model_dump(exclude={"output_code"}) for level in policy.levels] == [
@@ -760,8 +760,8 @@ def test_signal_rename_preserves_records_and_reverses(engine, legacy_signal_data
         # Startup adds the new policy columns with 0 and creates empty new tables.
         with engine.begin() as conn:
             for name in ("prediction", "predictionsetup"):
-                conn.execute(sa.text(f"ALTER TABLE {name} ADD COLUMN threshold_policy_id INTEGER"))
-                conn.execute(sa.text(f"UPDATE {name} SET threshold_policy_id = 0"))
+                conn.execute(sa.text(f"ALTER TABLE {name} ADD COLUMN signal_policy_id INTEGER"))
+                conn.execute(sa.text(f"UPDATE {name} SET signal_policy_id = 0"))
         SQLModel.metadata.create_all(engine)
 
     command.upgrade(cfg, "head")
@@ -772,13 +772,13 @@ def test_signal_rename_preserves_records_and_reverses(engine, legacy_signal_data
     assert not {"alert", "alertpolicy"} & set(inspector.get_table_names())
     for table_name in ("signal", "prediction", "predictionsetup"):
         assert any(
-            fk["referred_table"] == "thresholdpolicy"
-            and fk["constrained_columns"] == ["threshold_policy_id"]
+            fk["referred_table"] == "signalpolicy"
+            and fk["constrained_columns"] == ["signal_policy_id"]
             and fk["options"]["ondelete"] == "RESTRICT"
             for fk in inspector.get_foreign_keys(table_name)
         )
     assert {tuple(index["column_names"]) for index in inspector.get_indexes("signal")} >= {
-        ("threshold_policy_id",),
+        ("signal_policy_id",),
         ("release_status",),
     }
     assert any(c["name"] == "uq_signal_prediction_org_unit_period" for c in inspector.get_unique_constraints("signal"))
@@ -796,21 +796,21 @@ def test_signal_rename_is_skipped_when_the_new_tables_hold_data(engine, legacy_s
     from alembic import command
     from sqlmodel import Session
 
-    from chap_core.database.signal_tables import ThresholdPolicy
+    from chap_core.database.signal_tables import SignalPolicy
 
     cfg, _, _ = legacy_signal_database
     with engine.begin() as conn:
         for name in ("prediction", "predictionsetup"):
-            conn.execute(sa.text(f"ALTER TABLE {name} ADD COLUMN threshold_policy_id INTEGER"))
+            conn.execute(sa.text(f"ALTER TABLE {name} ADD COLUMN signal_policy_id INTEGER"))
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        session.add(ThresholdPolicy(name="written by a build of the new release"))
+        session.add(SignalPolicy(name="written by a build of the new release"))
         session.commit()
 
     command.upgrade(cfg, "head")
     with engine.connect() as conn:
         assert conn.execute(sa.text("SELECT count(*) FROM alertpolicy")).scalar_one() > 0
-        assert conn.execute(sa.text("SELECT count(*) FROM thresholdpolicy")).scalar_one() == 1
+        assert conn.execute(sa.text("SELECT count(*) FROM signalpolicy")).scalar_one() == 1
     command.downgrade(cfg, "c7d8e9f0a1b2")
     assert "alertpolicy" in sa.inspect(engine).get_table_names()
 

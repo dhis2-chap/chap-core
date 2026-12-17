@@ -1,6 +1,6 @@
 """Deprecated alert routes, from before alerts were renamed to signals (CLIM-1560).
 
-Each route translates the old names and calls the signal or threshold-policy route
+Each route translates the old names and calls the signal or signal-policy route
 that replaced it, so the two cannot drift apart. Remove this module, and the alert
 shapes in `signal_tables`, once no client calls these paths.
 """
@@ -18,19 +18,19 @@ from chap_core.database.signal_tables import (
     AlertPolicyRead,
     Signal,
     SignalBase,
+    SignalPolicy,
+    SignalPolicyBase,
     SignalReleaseStatus,
-    ThresholdPolicy,
-    ThresholdPolicyBase,
 )
 from chap_core.rest_api.authorization import require
 from chap_core.rest_api.data_models import (
     DataBaseResponse,
     SignalCreate,
     SignalIdsResponse,
+    SignalPolicyCodesUpdate,
+    SignalPolicyCreate,
     SignalReleaseStatusRequest,
     SignalsCreate,
-    ThresholdPolicyCodesUpdate,
-    ThresholdPolicyCreate,
 )
 from chap_core.rest_api.v1.routers import crud
 from chap_core.rest_api.v1.routers.dependencies import get_session
@@ -53,7 +53,7 @@ _APPROVAL = {status: approval for approval, status in _RELEASE_STATUS.items()}
 
 
 class AlertCreate(SignalBase):
-    threshold_policy_id: int = Field(alias="alertPolicyId")
+    signal_policy_id: int = Field(alias="alertPolicyId")
 
 
 class AlertsCreate(DBModel):
@@ -74,12 +74,12 @@ class AlertApprovalRequest(DBModel):
     approved_by: str
 
 
-class AlertPolicyCreate(ThresholdPolicyBase):
+class AlertPolicyCreate(SignalPolicyBase):
     no_signal_output_code: str = Field(default="0", min_length=1, alias="noAlertOutputCode")
     levels: list[AlertLevel] = Field(min_length=1)  # type: ignore[assignment]
 
 
-class AlertPolicyCodesUpdate(ThresholdPolicyCodesUpdate):
+class AlertPolicyCodesUpdate(SignalPolicyCodesUpdate):
     no_signal_output_code: str | None = Field(default=None, min_length=1, alias="noAlertOutputCode")
 
 
@@ -87,7 +87,7 @@ def _alert(signal: Signal) -> AlertRead:
     return AlertRead.model_validate({**signal.model_dump(), "release_status": _APPROVAL[signal.release_status]})
 
 
-def _alert_policy(policy: ThresholdPolicy) -> AlertPolicyRead:
+def _alert_policy(policy: SignalPolicy) -> AlertPolicyRead:
     return AlertPolicyRead.model_validate(policy.model_dump())
 
 
@@ -163,55 +163,55 @@ def approve_alerts(request: AlertApprovalRequest, session: Session = Depends(get
     "/alert-policies",
     dependencies=[require(Permission.WRITE_SIGNALS)],
     response_model=DataBaseResponse,
-    summary="Create an alert policy (deprecated, use POST /v1/crud/threshold-policies)",
+    summary="Create an alert policy (deprecated, use POST /v1/crud/signal-policies)",
 )
 def create_alert_policy(request: AlertPolicyCreate, session: Session = Depends(get_session)):
-    return crud.create_threshold_policy(ThresholdPolicyCreate.model_validate(request.model_dump()), session)
+    return crud.create_signal_policy(SignalPolicyCreate.model_validate(request.model_dump()), session)
 
 
 @router.get(
     "/alert-policies",
     dependencies=[require(Permission.READ_SIGNALS)],
     response_model=list[AlertPolicyRead],
-    summary="Browse alert policies (deprecated, use GET /v1/crud/threshold-policies)",
+    summary="Browse alert policies (deprecated, use GET /v1/crud/signal-policies)",
 )
 def list_alert_policies(session: Session = Depends(get_session)):
-    return [_alert_policy(policy) for policy in crud.list_threshold_policies(session)]
+    return [_alert_policy(policy) for policy in crud.list_signal_policies(session)]
 
 
 @router.get(
     "/alert-policies/{alertPolicyId}",
     dependencies=[require(Permission.READ_SIGNALS)],
     response_model=AlertPolicyRead,
-    summary="View one alert policy (deprecated, use GET /v1/crud/threshold-policies/{thresholdPolicyId})",
+    summary="View one alert policy (deprecated, use GET /v1/crud/signal-policies/{signalPolicyId})",
 )
 def get_alert_policy(
     alert_policy_id: Annotated[int, Path(alias="alertPolicyId")], session: Session = Depends(get_session)
 ):
-    return _alert_policy(crud.get_threshold_policy(alert_policy_id, session))
+    return _alert_policy(crud.get_signal_policy(alert_policy_id, session))
 
 
 @router.patch(
     "/alert-policies/{alertPolicyId}",
     dependencies=[require(Permission.WRITE_SIGNALS)],
     response_model=AlertPolicyRead,
-    summary="Update an alert policy's codes (deprecated, use PATCH /v1/crud/threshold-policies/{thresholdPolicyId})",
+    summary="Update an alert policy's codes (deprecated, use PATCH /v1/crud/signal-policies/{signalPolicyId})",
 )
 def update_alert_policy_codes(
     alert_policy_id: Annotated[int, Path(alias="alertPolicyId")],
     request: AlertPolicyCodesUpdate,
     session: Session = Depends(get_session),
 ):
-    update = ThresholdPolicyCodesUpdate.model_validate(request.model_dump())
-    return _alert_policy(crud.update_threshold_policy_codes(alert_policy_id, update, session))
+    update = SignalPolicyCodesUpdate.model_validate(request.model_dump())
+    return _alert_policy(crud.update_signal_policy_codes(alert_policy_id, update, session))
 
 
 @router.delete(
     "/alert-policies/{alertPolicyId}",
     dependencies=[require(Permission.DELETE_SIGNALS)],
-    summary="Remove an alert policy (deprecated, use DELETE /v1/crud/threshold-policies/{thresholdPolicyId})",
+    summary="Remove an alert policy (deprecated, use DELETE /v1/crud/signal-policies/{signalPolicyId})",
 )
 def delete_alert_policy(
     alert_policy_id: Annotated[int, Path(alias="alertPolicyId")], session: Session = Depends(get_session)
 ):
-    return crud.delete_threshold_policy(alert_policy_id, session)
+    return crud.delete_signal_policy(alert_policy_id, session)
