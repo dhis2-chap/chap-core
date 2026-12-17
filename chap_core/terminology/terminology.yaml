@@ -1,8 +1,8 @@
 # Copy of terminology.yaml from https://github.com/dhis2-chap/user-stories, synced by
 # scripts/sync_terminology.py. Do not edit it here: change a term with a pull
 # request to dhis2-chap/user-stories.
-# source-commit: 87d9ba99e4e8afc746230e2512c16bb77bef33e0
-# source-date: 2026-12-16T10:39:56Z
+# source-commit: 98562614714733301513e2c861852ab90fa95f69
+# source-date: 2026-12-17T08:56:09Z
 
 # The Chap team's terminology: the names we use for Chap and its parts, and what
 # we mean by the words we use about models and evaluation. This file is the one
@@ -227,7 +227,35 @@
   definition: >-
     Cases ahead, as many possible values for each time point, not one number.
     A plot shows them as a median and bands.
-  see_also: [probabilistic-forecast, median-forecast, 80-band, 50-band]
+  see_also: [prediction, probabilistic-forecast, median-forecast, 80-band, 50-band]
+
+- id: prediction
+  term: Prediction
+  group: Models
+  status: current
+  definition: >-
+    One run of a trained model from a point in time. It uses the data up to
+    that point and gives a forecast for the periods after it.
+  note: >-
+    Often used to mean the forecast itself. For the values a model gives, say
+    "forecast".
+  details: >-
+    The word has two senses. The first is the run. The point it is made from is
+    usually now, with the latest data. A backtest also makes predictions, from
+    pretended now-points in the past: such a prediction is a hindcast.
+    `Prediction` in chap-core is the first kind only: one run of a configured
+    model on a dataset for a set number of periods, started by hand or from a
+    prediction setup. The forecasts a backtest makes are stored with the
+    backtest, not as predictions. The Modeling App calls a `Prediction` a
+    "prediction" or a "prediction run". The second sense is the output of a
+    run, where "prediction" and "forecast" mean the same thing. We say
+    "forecast" for the output: chap-core stores the forecasts of a prediction,
+    one for each period and org unit. The Modeling App still says "median
+    prediction" and "prediction interval" where this terminology has "median
+    forecast" and "80% band". The verb "predict" is also the name of the step a
+    model implements next to "train".
+  aliases: [prediction run]
+  see_also: [forecast, prediction-setup, trained-model, backtest, hindcast, pretended-now-point]
 
 - id: probabilistic-forecast
   term: Probabilistic forecast
