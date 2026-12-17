@@ -52,22 +52,25 @@ def test_my_slow_function():
 
 Such tests are not included when running pytest, but included when running `pytest --run-slow` (see below).
 
+A test that needs Redis takes the `redis_available` fixture, directly or with `@pytest.mark.usefixtures("redis_available")`. It is skipped when Redis is not running, and it gets the `redis` marker automatically.
+
 ## The comprehensive tests
 
-The comprehensive tests include the quick tests (see above) in addition to:
+The comprehensive tests are the ones the quick run skips:
 
-- slow tests (marked with `@pytest.mark.slow`). 
-- Some tests for the integration with various docker containers 
-- Pytest run on all files in the scripts directory that contains `_example` in the file name. The idea is that one can put code examples here that are then automatically tested.
-- Docetests (all tests and code in the documentation)
+- slow tests (marked with `@pytest.mark.slow`)
+- tests that need Redis (the `redis` marker)
+- the Docker Compose integration flow, which builds the stack and runs `docker_db_flow.py` against it
 
-The comprehensive tests are run by running this in the root folder of the project:
+They are run by running this in the root folder of the project:
 
 ```bash
 make test-all
 ```
 
-To see what is actually being run, you can see what is specified under `test-all` in the Makefile.
+`make test-all` does not repeat the quick tests, so run both `make test` and `make test-all` to run everything. To see what is actually being run, you can see what is specified under `test-all` in the Makefile.
+
+On pull requests the quick tests run on Ubuntu only. Pushes to `master` also run them on macOS.
 
 On pull requests, CI classifies the changed files before running the test jobs. PRs that only touch `docs/` or `mkdocs.yml` run the fast documentation tests and `make test-docs-slow` instead of the full `test-all` suite. PRs that only touch `README.md`, `AGENTS.md`, `LICENSE` or `.github` metadata skip every test step, so the test jobs finish in seconds. Any other file, including `.env.example` and the workflows themselves, triggers the full run. The filter lives in the `changes` job of the workflows under `.github/workflows/`; before adding a path to it, check that no test reads that file.
 
