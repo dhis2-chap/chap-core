@@ -53,6 +53,20 @@ class Permission(StrEnum):
     REGISTER_SERVICES = "register:services"
 
 
+# Names a permission had in an earlier release. A custom tier in chap-server.yml may still use them.
+RENAMED_PERMISSIONS: dict[str, Permission] = {
+    "read:alerts": Permission.READ_SIGNALS,
+    "write:alerts": Permission.WRITE_SIGNALS,
+    "approve:alerts": Permission.APPROVE_SIGNALS,
+    "delete:alerts": Permission.DELETE_SIGNALS,
+}
+
+
+def permission_named(name: str) -> Permission:
+    """The permission a custom tier names, by its current name or a name from an earlier release."""
+    return RENAMED_PERMISSIONS.get(name) or Permission(name)
+
+
 VIEWER: frozenset[Permission] = frozenset(
     permission
     for permission in Permission

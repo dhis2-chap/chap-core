@@ -338,6 +338,11 @@ A tier is resolved against the running release, and the built-in tiers can widen
 - A custom tier that includes a built-in tier widens with it. Only permissions listed one by
   one stay exactly as written, so check custom tiers after upgrading.
 
+A custom tier can still name a permission by the name it had before a rename. Startup logs a
+warning and grants the permission under its current name. `read:alerts`, `write:alerts`,
+`approve:alerts` and `delete:alerts` are now `read:signals`, `write:signals`,
+`approve:signals` and `delete:signals`.
+
 ## Built-in tiers
 
 | Tier | Permissions |
