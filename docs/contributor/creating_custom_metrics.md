@@ -185,6 +185,27 @@ scores both models on the forecast cells they share, aggregates each with the
 metric's own `aggregation_op` and then compares, so a ratio of RMSEs is computed from
 the two aggregated RMSEs rather than averaged per cell.
 
+Comparisons always aggregate first and then compare, at every level (global, per
+location, per run in monitoring). They never compare cell by cell and then average.
+The reasons, per operator:
+
+- `skill_ratio`: `1 - mean(score) / mean(reference)` is the usual skill score in the
+  forecasting literature (Murphy 1988; Gneiting and Raftery 2007). With a fixed
+  reference on fixed cells the denominator is a constant, so the skill score ranks
+  models exactly as the score itself does, and CRPS stays a proper scoring rule.
+  Averaging per-cell ratios weights each cell by `1 / reference`, which depends on the
+  observation and so is not proper, and it is undefined wherever the reference scores
+  0, which is common for zero counts.
+- `difference`: for metrics aggregated with a mean, both orders give the same value.
+- `target_distance`: the target applies to the aggregated value, such as a coverage
+  proportion of 0.8. A single cell's coverage is 0 or 1.
+
+`compare_aggregated_metrics(scores, reference_scores)` compares two dictionaries of
+already aggregated metrics, such as those stored on two backtests. It cannot check which
+cells they were computed on, so the caller must make sure both cover the same forecast
+cells. Prediction setup monitoring checks this before comparing the setup's backtest
+with the baseline's: when they differ it logs a warning and leaves the comparison out.
+
 To add an operator, register a function `fn(score, reference_score, spec) -> float` with
 `@comparison_op("name")` from `chap_core.assessment.metrics.comparison`. A metric whose
 comparison does not fit any operator can instead override `compare()`.

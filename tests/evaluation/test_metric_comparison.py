@@ -118,3 +118,18 @@ def test_get_comparison_uses_only_shared_cells(flat_observations, flat_forecasts
 
     # Absolute errors of the model medians are 1, 1, 2, 2; the loc2 2023-W02 cell (error 2) is dropped.
     assert result["metric"].iloc[0] == pytest.approx(4 / 3)
+
+
+def test_get_comparison_aggregates_before_comparing(flat_observations, flat_forecasts):
+    # The reference hits loc1 2023-W01 exactly, so its absolute errors are 0, 1, 2, 2 against
+    # the model's 1, 1, 2, 2. Comparing cell by cell would divide by 0 in the first cell.
+    reference = flat_forecasts.assign(forecast=[11.0, 12.0, 21.0, 23.0])
+    mae = MAEMetric()
+
+    result = mae.get_comparison(flat_observations, flat_forecasts, reference)
+    per_location = mae.get_comparison(
+        flat_observations, flat_forecasts, reference, dimensions=(DataDimension.location,)
+    ).set_index("location")
+
+    assert result["comparison"].iloc[0] == pytest.approx(1 - 1.5 / 1.25)
+    assert per_location["comparison"].to_dict() == {"loc1": pytest.approx(1 - 1 / 0.5), "loc2": pytest.approx(0.0)}
