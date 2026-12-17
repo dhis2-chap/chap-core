@@ -31,10 +31,10 @@ class Permission(StrEnum):
     WRITE_PREDICTION_SETUPS = "write:prediction-setups"
     DELETE_PREDICTION_SETUPS = "delete:prediction-setups"
 
-    READ_ALERTS = "read:alerts"
-    WRITE_ALERTS = "write:alerts"
-    APPROVE_ALERTS = "approve:alerts"
-    DELETE_ALERTS = "delete:alerts"
+    READ_SIGNALS = "read:signals"
+    WRITE_SIGNALS = "write:signals"
+    APPROVE_SIGNALS = "approve:signals"
+    DELETE_SIGNALS = "delete:signals"
 
     # Job logs and requests can hold raw data, so reading jobs is not part of the viewer tier.
     READ_JOBS = "read:jobs"
@@ -51,6 +51,20 @@ class Permission(StrEnum):
     # The proxy to a registered chapkit service.
     CALL_SERVICES = "call:services"
     REGISTER_SERVICES = "register:services"
+
+
+# Names a permission had in an earlier release. A custom tier in chap-server.yml may still use them.
+RENAMED_PERMISSIONS: dict[str, Permission] = {
+    "read:alerts": Permission.READ_SIGNALS,
+    "write:alerts": Permission.WRITE_SIGNALS,
+    "approve:alerts": Permission.APPROVE_SIGNALS,
+    "delete:alerts": Permission.DELETE_SIGNALS,
+}
+
+
+def permission_named(name: str) -> Permission:
+    """The permission a custom tier names, by its current name or a name from an earlier release."""
+    return RENAMED_PERMISSIONS.get(name) or Permission(name)
 
 
 VIEWER: frozenset[Permission] = frozenset(

@@ -254,8 +254,8 @@ msgstr ""
 
 #: assessment/outbreak_metrics/binary.py
 msgid ""
-"Matthews correlation coefficient between alert and outbreak, in [-1, 1]; "
-"0 is chance level."
+"Matthews correlation coefficient between signal and outbreak, in [-1, 1];"
+" 0 is chance level."
 msgstr ""
 
 #: assessment/metrics/mae.py
@@ -305,7 +305,7 @@ msgstr ""
 
 #: assessment/outbreak_metrics/binary.py
 msgid ""
-"Negative predictive value: share of non-alerts that were not outbreaks, "
+"Negative predictive value: share of non-signals that were not outbreaks, "
 "TN / (TN + FN)."
 msgstr ""
 
@@ -331,8 +331,8 @@ msgstr ""
 
 #: assessment/outbreak_metrics/binary.py
 msgid ""
-"Positive predictive value: share of alerts that were outbreaks, TP / (TP "
-"+ FP)."
+"Positive predictive value: share of signals that were outbreaks, TP / (TP"
+" + FP)."
 msgstr ""
 
 #: assessment/backtest_plots/predicted_vs_actual_plot.py
@@ -466,7 +466,7 @@ msgid "Select Features"
 msgstr ""
 
 #: assessment/outbreak_metrics/binary.py
-msgid "Share of cells where alert and outbreak agree."
+msgid "Share of cells where signal and outbreak agree."
 msgstr ""
 
 #: assessment/outbreak_metrics/categorical.py
@@ -474,11 +474,11 @@ msgid "Share of cells whose predicted category is the observed one."
 msgstr ""
 
 #: assessment/outbreak_metrics/binary.py
-msgid "Share of non-outbreaks that were not alerted: TN / (TN + FP)."
+msgid "Share of non-outbreaks that were not signaled: TN / (TN + FP)."
 msgstr ""
 
 #: assessment/outbreak_metrics/binary.py
-msgid "Share of outbreaks that were alerted: TP / (TP + FN)."
+msgid "Share of outbreaks that were signaled: TP / (TP + FN)."
 msgstr ""
 
 #: assessment/metric_plots/metric_map.py
