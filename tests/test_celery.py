@@ -18,7 +18,6 @@ from chap_core.rest_api import db_worker_functions as wf
 from chap_core.rest_api.celery_tasks import JOB_NAME_KW, JOB_TYPE_KW, CeleryPool, add_numbers, celery_run
 from chap_core.rest_api.data_models import BacktestCreate, PredictionParams
 from chap_core.rest_api.job_registry import job_function, job_name_for, json_args, json_kwargs, resolve_job
-from chap_core.util import redis_available
 
 
 @job_function
@@ -26,7 +25,7 @@ def f(x, y):
     return x + y
 
 
-@pytest.mark.skipif(not redis_available(), reason="Redis not available")
+@pytest.mark.usefixtures("redis_available")
 @pytest.mark.celery(
     broker="redis://localhost:6379", backend="redis://localhost:6379", include=["chap_core.rest_api.celery_tasks"]
 )
@@ -55,7 +54,7 @@ def function_with_logging(a, b):
     return add_numbers(a, b)
 
 
-@pytest.mark.skipif(not redis_available(), reason="Redis not available")
+@pytest.mark.usefixtures("redis_available")
 @pytest.mark.celery(
     broker="redis://localhost:6379", backend="redis://localhost:6379", include=["chap_core.rest_api.celery_tasks"]
 )
@@ -200,7 +199,7 @@ def test_list_jobs_includes_prediction_setup_id(monkeypatch):
     assert unmatched_job.parameters == {}
 
 
-@pytest.mark.skipif(not redis_available(), reason="Redis not available")
+@pytest.mark.usefixtures("redis_available")
 @pytest.mark.celery(
     broker="redis://localhost:6379", backend="redis://localhost:6379", include=["chap_core.rest_api.celery_tasks"]
 )
