@@ -2,6 +2,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from chap_core.api_types import BacktestParams
+from chap_core.assessment.benchmark_metrics import BenchmarkMetrics
+from chap_core.assessment.benchmark_results import BenchmarkEntry, BenchmarkResults
 from chap_core.assessment.forecast_cells import ForecastCells
 from chap_core.assessment.metrics.crps import CRPSLog1pMetric
 from chap_core.assessment.metrics.mae import MAEMetric
@@ -10,6 +13,7 @@ from chap_core.assessment.selection_bias import (
     SplitScores,
     estimate_selection_bias,
     left_out_splits,
+    selection_bias_metric,
     split_scores,
 )
 
@@ -123,9 +127,28 @@ def _cells(error, locations=("a", "b")):
     return ForecastCells.from_flat(OBSERVATIONS, _forecasts(error, locations))
 
 
+def _loader(cells):
+    def load():
+        return cells
+
+    return load
+
+
+def _split_scores(metric, model_cells, horizon_distance=None):
+    """Split scores of the models with the given cells, the last one the baseline."""
+    names = [f"model{i}" for i in range(len(model_cells) - 1)] + ["baseline"]
+    entries = [
+        BenchmarkEntry(model=name, reference=name, load=_loader(cells))
+        for name, cells in zip(names, model_cells, strict=True)
+    ]
+    results = BenchmarkResults(BacktestParams(n_periods=2, n_splits=4, stride=1), entries)
+    metrics = BenchmarkMetrics.from_results(results, metric)
+    return split_scores(metrics.candidates("baseline").data, metrics.baseline("baseline"), horizon_distance)
+
+
 def test_split_scores_sum_each_split_on_the_forecasts_every_model_made():
     # The second model has no forecasts for org unit b, so b is left out for every model.
-    split_periods, horizons, scores = split_scores(
+    split_periods, horizons, scores = _split_scores(
         MAEMetric(), [_cells(1), _cells(2, ("a",)), _cells(4)], horizon_distance=1
     )
 
@@ -138,7 +161,7 @@ def test_split_scores_sum_each_split_on_the_forecasts_every_model_made():
 
 
 def test_split_scores_pool_every_horizon_distance_by_default():
-    split_periods, horizons, scores = split_scores(MAEMetric(), [_cells(1), _cells(2, ("a",)), _cells(4)])
+    split_periods, horizons, scores = _split_scores(MAEMetric(), [_cells(1), _cells(2, ("a",)), _cells(4)])
 
     # Horizon 2 forecasts of February to April were made from December to February.
     assert horizons == [1, 2]
@@ -150,7 +173,17 @@ def test_split_scores_pool_every_horizon_distance_by_default():
 
 def test_split_scores_keep_the_forecasts_where_a_model_has_negative_samples():
     # The second model forecasts -2 everywhere. That has no log1p, and used to drop every forecast for all models.
-    _, _, scores = split_scores(CRPSLog1pMetric(), [_cells(1), _cells(-12), _cells(4)])
+    _, _, scores = _split_scores(CRPSLog1pMetric(), [_cells(1), _cells(-12), _cells(4)])
 
     np.testing.assert_allclose(scores.counts, [2, 4, 4, 2])
     np.testing.assert_allclose(scores.model_sums[:, 1] / scores.counts, np.log1p(10))
+
+
+def test_split_scores_report_a_horizon_distance_nobody_forecast():
+    with pytest.raises(SelectionBiasError, match="No forecasts at horizon distance 3"):
+        _split_scores(MAEMetric(), [_cells(1), _cells(2), _cells(4)], horizon_distance=3)
+
+
+def test_a_metric_without_a_value_per_forecast_cell_is_refused():
+    with pytest.raises(SelectionBiasError, match="no value per forecast cell"):
+        selection_bias_metric("org_unit_ranking")

@@ -42,24 +42,21 @@ baseline made are scored, so all models are compared on the same forecasts.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import reduce
 from typing import TYPE_CHECKING
 
 import numpy as np
+import xarray as xr
 
-from chap_core.assessment.flat_representations import origin_periods
+from chap_core.assessment.benchmark_metrics import BenchmarkMetrics
+from chap_core.assessment.flat_representations import DataDimension
 from chap_core.assessment.metrics import get_metric
 from chap_core.assessment.metrics.base import AggregationOp
-from chap_core.time_period import TimePeriod
 
 if TYPE_CHECKING:
-    import pandas as pd
-
     from chap_core.assessment.benchmark_results import BenchmarkEntry, BenchmarkResults
-    from chap_core.assessment.forecast_cells import ForecastCells
     from chap_core.assessment.metrics.base import Metric
 
-KEYS = ["location", "time_period", "horizon_distance"]
+ENTRY_COORDS = ["model", "is_baseline"]
 
 
 class SelectionBiasError(Exception):
@@ -73,6 +70,8 @@ def selection_bias_metric(metric_id: str) -> Metric:
         raise SelectionBiasError(f"Unknown metric '{metric_id}'")
     if metric_cls.spec.comparison_op is None or metric_cls.spec.aggregation_op != AggregationOp.MEAN:
         raise SelectionBiasError(f"Metric '{metric_id}' needs a comparison operator and a mean aggregation")
+    if set(DataDimension) - set(metric_cls.spec.output_dimensions):
+        raise SelectionBiasError(f"Metric '{metric_id}' has no value per forecast cell")
     return metric_cls()
 
 
@@ -179,43 +178,38 @@ def estimate_selection_bias(
     )
 
 
-def period_ids(periods: pd.Series) -> pd.Series:
-    """Period strings in one format ('2022-08' and '202208' both become '202208'), so the forecasts of every model match."""
-    ids = {period: TimePeriod.parse(str(period)).id for period in periods.unique()}
-    return periods.map(ids)
-
-
 def split_scores(
-    metric: Metric,
-    model_cells: list[ForecastCells],
+    candidates: xr.DataArray,
+    baseline: xr.DataArray,
     horizon_distance: int | None = None,
 ) -> tuple[list[str], list[int], SplitScores]:
-    """Per-split metric sums of each model (the last one the baseline) on the forecasts all of them made.
+    """Per-split metric sums of each candidate and of the baseline, on the forecasts all of them scored.
 
-    Scores every horizon distance, or only horizon_distance when it is given. Returns the split
-    periods, the horizon distances scored and the sums.
+    ``candidates`` is a metric of `BenchmarkMetrics`, on (entry, location, split_period,
+    horizon_distance), and ``baseline`` the baseline's, without ``entry``. Scores every horizon
+    distance, or only horizon_distance when it is given. Returns the split periods, the horizon
+    distances scored and the sums.
     """
-    detailed = []
-    for i, cells in enumerate(model_cells):
-        if horizon_distance is not None:
-            cells = cells.subset((cells.keys.horizon_distance == horizon_distance).to_numpy())
-        if not len(cells):
-            raise SelectionBiasError(
-                "No forecasts" + (f" at horizon distance {horizon_distance}" if horizon_distance is not None else "")
-            )
-        scored = metric.compute_detailed_from_cells(cells)
-        scored = scored.assign(time_period=period_ids(scored.time_period))
-        detailed.append(scored[[*KEYS, "metric"]].rename(columns={"metric": i}))
-    common = reduce(lambda left, right: left.merge(right, on=KEYS), detailed).dropna()
-    common["origin"] = origin_periods(common)
-    sums = common.groupby("origin")[list(range(len(model_cells)))].sum().sort_index()
-    counts = common.groupby("origin").size().reindex(sums.index).to_numpy(float)
-    values = sums.to_numpy(float)
-    horizons = sorted(int(h) for h in common.horizon_distance.unique())
+    scores = xr.concat(
+        [candidates.drop_vars(ENTRY_COORDS), baseline.drop_vars(ENTRY_COORDS).expand_dims("entry")], dim="entry"
+    )
+    if horizon_distance is not None:
+        scores = scores.sel(horizon_distance=[h for h in scores.horizon_distance.values if h == horizon_distance])
+    common = scores.notnull().all("entry")
+    counts = common.sum(["location", "horizon_distance"]).values
+    if not counts.any():
+        raise SelectionBiasError(
+            "No forecasts"
+            + (f" at horizon distance {horizon_distance}" if horizon_distance is not None else "")
+            + " that every model made and that have an observation"
+        )
+    scored = counts > 0
+    sums = scores.where(common).sum(["location", "horizon_distance"]).transpose("split_period", "entry").values[scored]
+    horizons = scores.horizon_distance.values[common.any(["location", "split_period"]).values]
     return (
-        list(sums.index),
-        horizons,
-        SplitScores(model_sums=values[:, :-1], baseline_sums=values[:, -1], counts=counts),
+        [str(p) for p in scores.split_period.values[scored]],
+        [int(h) for h in horizons],
+        SplitScores(model_sums=sums[:, :-1], baseline_sums=sums[:, -1], counts=counts[scored].astype(float)),
     )
 
 
@@ -231,20 +225,21 @@ class SelectionBiasAnalysis:
 
 def analyse_selection_bias(
     metric: Metric,
-    candidates: list[ForecastCells],
-    baseline: ForecastCells,
+    candidates: xr.DataArray,
+    baseline: xr.DataArray,
     horizon_distance: int | None = None,
 ) -> SelectionBiasAnalysis:
-    """Estimate the selection bias of the best of the candidates' forecasts, compared with the baseline's.
+    """Estimate the selection bias of the best of the candidates, compared with the baseline.
 
-    The forecasts must be of the same dataset under the same setup. Scores every horizon
-    distance unless horizon_distance picks one. The estimate's indices follow ``candidates``.
+    ``candidates`` and ``baseline`` are the metric of `BenchmarkMetrics`, as `split_scores` takes
+    them. Scores every horizon distance unless horizon_distance picks one. The estimate's indices
+    follow the ``entry`` dimension of ``candidates``.
 
     Raises:
         SelectionBiasError: no forecasts to score, or too few split points for the gap between
             drawn and left-out splits.
     """
-    periods, horizons, scores = split_scores(metric, [*candidates, baseline], horizon_distance)
+    periods, horizons, scores = split_scores(candidates, baseline, horizon_distance)
     gap_splits = horizons[-1] - horizons[0]
     return SelectionBiasAnalysis(
         split_periods=periods,
@@ -265,17 +260,37 @@ def calculate_selection_bias(
     Returns the candidates with the analysis, whose indices follow them.
 
     Raises:
+        SelectionBiasError: the metric has no value per forecast cell, the baseline has not been
+            evaluated, there are fewer than two candidates, or the analysis cannot be made on the
+            split points.
+    """
+    try:
+        metrics = BenchmarkMetrics.from_results(results, metric)
+    except ValueError as e:
+        raise SelectionBiasError(str(e)) from e
+    return calculate_selection_bias_from_metrics(metrics, baseline, horizon_distance)
+
+
+def calculate_selection_bias_from_metrics(
+    metrics: BenchmarkMetrics,
+    baseline: str,
+    horizon_distance: int | None = None,
+) -> tuple[list[BenchmarkEntry], SelectionBiasAnalysis]:
+    """Estimate the selection bias of the best candidate in ``metrics``, compared with the baseline model ``baseline``.
+
+    The metric is computed already, so analysing ``metrics.cut(cutoff)`` at many cutoffs does not
+    compute it again. Returns the candidates with the analysis, whose indices follow them.
+
+    Raises:
         SelectionBiasError: the baseline has not been evaluated, there are fewer than two
             candidates, or the analysis cannot be made on the split points.
     """
     try:
-        baseline_entry = results.baseline(baseline)
+        baseline_metric = metrics.baseline(baseline)
     except ValueError as e:
         raise SelectionBiasError(str(e)) from e
-    candidates = results.candidates(baseline)
-    if len(candidates) < 2:
-        raise SelectionBiasError(f"Need at least 2 models besides the baseline, found {len(candidates)}")
-    analysis = analyse_selection_bias(
-        metric, [entry.cells() for entry in candidates], baseline_entry.cells(), horizon_distance
-    )
-    return candidates, analysis
+    candidates = metrics.candidates(baseline)
+    if len(candidates.entries) < 2:
+        raise SelectionBiasError(f"Need at least 2 models besides the baseline, found {len(candidates.entries)}")
+    analysis = analyse_selection_bias(metrics.metric, candidates.data, baseline_metric, horizon_distance)
+    return candidates.entries, analysis

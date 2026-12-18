@@ -1,8 +1,14 @@
+import numpy as np
 import pytest
 
 from chap_core.assessment.benchmark_results import BenchmarkResults
 from chap_core.assessment.metrics.mae import MAEMetric
-from chap_core.assessment.selection_bias import SelectionBiasError, calculate_selection_bias
+from chap_core.assessment.benchmark_metrics import BenchmarkMetrics
+from chap_core.assessment.selection_bias import (
+    SelectionBiasError,
+    calculate_selection_bias,
+    calculate_selection_bias_from_metrics,
+)
 from chap_core.time_period import TimePeriod
 
 
@@ -77,3 +83,17 @@ def test_selection_bias_needs_two_candidates(benchmark_evaluations):
 
     with pytest.raises(SelectionBiasError, match="at least 2"):
         calculate_selection_bias(results, MAEMetric(), "baseline")
+
+
+@pytest.mark.parametrize(("cutoff", "horizon_distance"), [("2023-10", 1), ("2024-01", None)])
+def test_selection_bias_from_the_cut_metric_is_that_of_the_cut_results(results, cutoff, horizon_distance):
+    metrics = BenchmarkMetrics.from_results(results, MAEMetric())
+
+    from_results = calculate_selection_bias(results.cut(cutoff), MAEMetric(), "baseline", horizon_distance)
+    from_metrics = calculate_selection_bias_from_metrics(metrics.cut(cutoff), "baseline", horizon_distance)
+
+    assert [e.model for e in from_metrics[0]] == [e.model for e in from_results[0]]
+    assert from_metrics[1].split_periods == from_results[1].split_periods
+    assert from_metrics[1].horizon_distances == from_results[1].horizon_distances
+    np.testing.assert_allclose(from_metrics[1].estimate.final_values, from_results[1].estimate.final_values)
+    assert from_metrics[1].estimate.estimated_bias == from_results[1].estimate.estimated_bias
