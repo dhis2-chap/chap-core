@@ -11,6 +11,10 @@ no observation, is NaN.
 
 ``cut`` and ``truth`` split the array the way they split `BenchmarkResults`, so a protocol can
 be evaluated on the metric without computing it again for every cutoff.
+
+``to_netcdf`` saves the array with the backtest parameters and the metric's id, and
+``from_netcdf`` reads it back. The entries' references and forecasts are not saved: a loaded
+entry knows its model name and whether it is a baseline run, and its forecasts cannot be read.
 """
 
 from __future__ import annotations
@@ -21,22 +25,27 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from chap_core.api_types import BacktestParams
 from chap_core.assessment.benchmark_results import (
+    BenchmarkEntry,
     check_retrained_at_every_split,
     following_split_periods,
     period_offsets,
 )
 from chap_core.assessment.flat_representations import DataDimension, origin_periods
+from chap_core.assessment.metrics import get_metric
 from chap_core.time_period import TimePeriod
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
+    from pathlib import Path
 
-    from chap_core.api_types import BacktestParams
-    from chap_core.assessment.benchmark_results import BenchmarkEntry, BenchmarkResults
+    from chap_core.assessment.benchmark_results import BenchmarkResults
+    from chap_core.assessment.forecast_cells import ForecastCells
     from chap_core.assessment.metrics.base import Metric
 
 DIMS = ("entry", "location", "split_period", "horizon_distance")
+STRING_COORDS = ("model", "location", "split_period", "target_period")
 
 
 class BenchmarkMetrics:
@@ -156,8 +165,45 @@ class BenchmarkMetrics:
         selected = following_split_periods(self.split_periods(), cutoff, n_splits)
         return self._with(self.data.sel(split_period=selected), self.entries)
 
+    def to_netcdf(self, path: str | Path) -> None:
+        """Save the array, the backtest parameters and the metric's id to a netCDF file at ``path``."""
+        data = self.data.assign_coords({name: self.data[name].astype(str) for name in STRING_COORDS})
+        data.attrs = {"backtest_params": self.params.model_dump_json(), "metric_id": self.metric.spec.metric_id}
+        data.to_netcdf(path)
+
+    @classmethod
+    def from_netcdf(cls, path: str | Path) -> BenchmarkMetrics:
+        """
+        Read metrics saved with ``to_netcdf``.
+
+        The entries have their model name as reference, and their forecasts cannot be read.
+
+        Raises:
+            ValueError: if the file's metric is not a registered metric
+        """
+        with xr.open_dataarray(path) as opened:
+            data = opened.load()
+        metric_id = data.attrs.pop("metric_id")
+        metric_cls = get_metric(metric_id)
+        if metric_cls is None:
+            raise ValueError(f"The metrics in {path} are of an unknown metric '{metric_id}'")
+        params = BacktestParams.model_validate_json(data.attrs.pop("backtest_params"))
+        data = data.assign_coords({name: data[name].astype(object) for name in STRING_COORDS})
+        entries = [
+            BenchmarkEntry(model=str(model), reference=str(model), load=_not_saved(str(model)), is_baseline=bool(flag))
+            for model, flag in zip(data.model.values, data.is_baseline.values, strict=True)
+        ]
+        return cls(data, params, entries, metric_cls())
+
     def _with(self, data: xr.DataArray, entries: Sequence[BenchmarkEntry]) -> BenchmarkMetrics:
         return BenchmarkMetrics(data, self.params, entries, self.metric)
+
+
+def _not_saved(model: str) -> Callable[[], ForecastCells]:
+    def load() -> ForecastCells:
+        raise ValueError(f"The forecasts of '{model}' were not saved with its metrics")
+
+    return load
 
 
 def _detailed(metric: Metric, entry: BenchmarkEntry) -> pd.DataFrame:

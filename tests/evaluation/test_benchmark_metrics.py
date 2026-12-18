@@ -96,3 +96,24 @@ def test_cut_needs_models_retrained_at_every_split(evaluation_trained_once):
 def test_a_metric_without_a_value_per_location_is_refused(results):
     with pytest.raises(ValueError, match="no value per location"):
         BenchmarkMetrics.from_results(results, OrgUnitRankingMetric())
+
+
+def test_saved_metrics_are_read_back_as_they_were(metrics, tmp_path):
+    path = tmp_path / "metrics.nc"
+    metrics.to_netcdf(path)
+
+    loaded = BenchmarkMetrics.from_netcdf(path)
+
+    xr.testing.assert_identical(loaded.data, metrics.data)
+    assert loaded.params == metrics.params
+    assert loaded.metric.spec.metric_id == "mae"
+    assert [(e.model, e.is_baseline) for e in loaded.entries] == [(e.model, e.is_baseline) for e in metrics.entries]
+    xr.testing.assert_identical(loaded.cut("2023-07").data, metrics.cut("2023-07").data)
+
+
+def test_loaded_metrics_cannot_read_their_forecasts(metrics, tmp_path):
+    path = tmp_path / "metrics.nc"
+    metrics.to_netcdf(path)
+
+    with pytest.raises(ValueError, match="were not saved"):
+        BenchmarkMetrics.from_netcdf(path).entries[0].cells()
