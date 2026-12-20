@@ -21,7 +21,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt install -y --no-install-recommends git curl r-base-core r-cran-tidyverse && \
     apt clean && rm -rf /var/lib/apt/lists/* && \
 \
-    useradd --create-home --shell /bin/bash chap
+    # The same uid and gid as the API image, so both can write the volumes they share. Earlier worker
+    # images ran as 1002, and the named volumes they created are owned by it.
+    groupadd --gid 1002 chap && \
+    useradd --uid 1002 --gid 1002 --create-home --shell /bin/bash chap
 
 WORKDIR /app
 
