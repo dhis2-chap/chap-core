@@ -9,6 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV MPLCONFIGDIR=/tmp
 ENV PORT=8000
 ENV PATH="/app/.venv/bin:$PATH"
+# Datasets are stored in <CHAP_DATA>/datasets, the volume the API and the worker share
+ENV CHAP_DATA=/data
 
 ARG GIT_REVISION=""
 ENV GIT_REVISION=${GIT_REVISION}
