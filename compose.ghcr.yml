@@ -73,6 +73,8 @@ services:
         condition: service_started
       postgres:
         condition: service_healthy
+      volume-owner:
+        condition: service_completed_successfully
 
   worker:
     restart: unless-stopped
@@ -81,6 +83,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      volume-owner:
+        condition: service_completed_successfully
     image: ghcr.io/dhis2-chap/chap-worker:${CHAP_IMAGE_TAG:-latest}
     platform: linux/amd64
     init: true
@@ -139,6 +143,40 @@ services:
       - type: volume
         source: pytensor
         target: /data/pytensor
+  # One-shot: hands every chap-core volume to uid and gid 1000, the user chap and worker run as.
+  # Workers before this release ran as 1002, so their volumes are owned by it. A volume already
+  # at 1000 is skipped; the top folder is handed over last, so a stopped run resumes next start.
+  volume-owner:
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    restart: "no"
+    user: root
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+    command:
+      - sh
+      - -c
+      - |
+        for d in /volumes/*; do
+          [ "$$(stat -c %u:%g "$$d")" = 1000:1000 ] && continue
+          echo "volume-owner: handing $$d to 1000:1000"
+          find "$$d" -mindepth 1 \( ! -user 1000 -o ! -group 1000 \) -exec chown -h 1000:1000 {} + || exit 1
+          chown 1000:1000 "$$d" || exit 1
+        done
+    volumes:
+      - logs:/volumes/logs
+      - runs:/volumes/runs
+      - datasets:/volumes/datasets
+      - renv:/volumes/renv
+      - uv:/volumes/uv
+      - pytensor:/volumes/pytensor
+
   redis:
     restart: unless-stopped
     image: valkey/valkey:8@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd

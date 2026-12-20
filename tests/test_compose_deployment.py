@@ -1,4 +1,4 @@
-"""Every deployed service must restart unattended and report health.
+"""Every long-running deployed service must restart unattended and report health.
 
 Health is checked as reachable at runtime, not declared in compose: chap and worker get
 theirs from the image, so a compose-only assertion would miss a worker shipped with none.
@@ -63,8 +63,23 @@ def _healthcheck_source(service):
     return None
 
 
+def _one_shots(compose_file):
+    """Services another service waits for to finish: they run once per start and exit."""
+    return {
+        name
+        for service in _services(compose_file).values()
+        for name, condition in (service.get("depends_on") or {}).items()
+        if isinstance(condition, dict) and condition.get("condition") == "service_completed_successfully"
+    }
+
+
 def _all_services():
-    return [(f, name, svc) for f in DEPLOYMENT_COMPOSE_FILES for name, svc in _services(f).items()]
+    return [
+        (f, name, svc)
+        for f in DEPLOYMENT_COMPOSE_FILES
+        for name, svc in _services(f).items()
+        if name not in _one_shots(f)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -215,3 +230,51 @@ def test_valkey_keeps_job_data_across_restarts(compose_file):
     redis = _services(compose_file)["redis"]
     assert "valkey-data:/data" in redis["volumes"]
     assert "--appendonly" in redis["command"]
+
+
+@pytest.mark.parametrize("compose_file", DEPLOYMENT_COMPOSE_FILES)
+def test_one_shot_services_never_restart(compose_file):
+    """A restart policy would start a finished one-shot again, over and over."""
+    services = _services(compose_file)
+    for name in _one_shots(compose_file):
+        assert services[name].get("restart") == "no", (
+            f"{compose_file}: one-shot '{name}' must have restart: \"no\", or it runs again every time it exits"
+        )
+
+
+def _named_volumes(service):
+    sources = set()
+    for mount in service.get("volumes") or []:
+        if isinstance(mount, dict):
+            if mount["type"] == "volume":
+                sources.add(mount["source"])
+        else:
+            sources.add(mount.split(":", 1)[0])
+    return sources
+
+
+def _image_uid(dockerfile):
+    match = re.search(r"useradd --uid (\d+) --gid (\d+)", (REPO_ROOT / dockerfile).read_text())
+    assert match, f"{dockerfile} does not pin the chap user's uid and gid"
+    return f"{match.group(1)}:{match.group(2)}"
+
+
+@pytest.mark.parametrize("compose_file", BASE_COMPOSE_FILES)
+def test_volume_owner_hands_every_chap_volume_to_the_image_user(compose_file):
+    """Workers before uid 1000 left volumes owned by 1002, which chap and worker cannot write."""
+    services = _services(compose_file)
+    owner = services["volume-owner"]
+    written = _named_volumes(services["chap"]) | _named_volumes(services["worker"])
+    assert _named_volumes(owner) == written, (
+        f"{compose_file}: volume-owner must mount exactly the volumes chap and worker mount"
+    )
+    for name in ("chap", "worker"):
+        assert services[name]["depends_on"]["volume-owner"] == {"condition": "service_completed_successfully"}, (
+            f"{compose_file}: '{name}' must not start before volume-owner has finished"
+        )
+    script = owner["command"][-1]
+    for dockerfile in IMAGE_TO_DOCKERFILE.values():
+        uid = _image_uid(dockerfile)
+        assert f"= {uid} ]" in script and f"chown -h {uid} " in script, (
+            f"{compose_file}: volume-owner does not hand volumes to {uid}, the user of {dockerfile}"
+        )
