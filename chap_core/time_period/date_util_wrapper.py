@@ -390,6 +390,18 @@ def clean_timestring(timestring: str):
     return timestring
 
 
+def canonical_period_id(period: str) -> str:
+    """The canonical id of a period string, or the string itself when it does not parse.
+
+    `2024W1`, `2024W01` and `2024-W01` are the same week and get the same id. A period that does
+    not parse is left as it is, for `DataSet.from_pandas` to reject.
+    """
+    try:
+        return str(TimePeriod.parse(clean_timestring(period)).id)
+    except (ValueError, InvalidDateError):
+        return period
+
+
 class Month(TimePeriod):
     _used_attributes = ("year", "month")
     _extension = relativedelta(months=1)

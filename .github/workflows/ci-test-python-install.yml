@@ -47,12 +47,14 @@ jobs:
   # Steps rather than the job are gated: the expanded matrix names are required
   # checks in the master ruleset, and a job skipped by a job-level `if` never
   # expands its matrix, so those checks would stay pending and block the merge.
+  # macOS runs on pushes to master only: its runners are often unavailable, and a
+  # job that never gets one fails the pull request. It is not a required check.
   test:
     needs: changes
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
         python-version: ["3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

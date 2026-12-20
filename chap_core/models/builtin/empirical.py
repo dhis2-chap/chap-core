@@ -1,6 +1,7 @@
 """Helpers for baselines that forecast with the empirical distribution of observed values."""
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 from chap_core.models.builtin.registry import BaselineNotApplicable
 from chap_core.time_period import Month, PeriodRange, Week
@@ -25,6 +26,19 @@ def even_samples(values: np.ndarray) -> np.ndarray:
     spread = values[np.where(positions < n_spread / 2, lower, len(values) - 1 - lower[::-1])]
     half = n_spread // 2
     return np.concatenate([spread[:half], [np.median(values)], spread[half:]])
+
+
+def trailing_mean(cases: np.ndarray, window: int) -> np.ndarray:
+    """The mean of the observed values among the ``window`` periods ending at each observed period.
+
+    NaN at an unobserved period, so a mean always ends at an observed value. Unobserved
+    periods in the window are left out, and the first periods use the shorter window they have.
+    """
+    observed = np.isfinite(cases)
+    padding = np.zeros(window)
+    sums = sliding_window_view(np.concatenate([padding, np.where(observed, cases, 0.0)]), window)[1:].sum(axis=1)
+    counts = sliding_window_view(np.concatenate([padding, observed]), window)[1:].sum(axis=1)
+    return np.where(observed, sums / np.maximum(counts, 1), np.nan)
 
 
 def periods_per_year(time_period: PeriodRange) -> int:

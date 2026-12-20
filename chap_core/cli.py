@@ -14,6 +14,7 @@ from cyclopts import App
 
 from chap_core.cli_endpoints import (
     aggregate_eval,
+    benchmark,
     causal,
     convert,
     ensemble,
@@ -29,6 +30,7 @@ from chap_core.cli_endpoints import (
     validate,
 )
 from chap_core.exceptions import (
+    ChapBenchmarkError,
     ChapkitServiceStartupError,
     ChapProjectError,
     DockerUnavailableError,
@@ -50,6 +52,7 @@ app = App(config=[project_defaults])
 
 # Register commands from each module
 aggregate_eval.register_commands(app)
+benchmark.register_commands(app)
 causal.register_commands(app)
 convert.register_commands(app)
 evaluate.register_commands(app)
@@ -67,6 +70,7 @@ ensemble.register_commands(app)
 
 # Errors caused by the model or the local setup rather than by a bug in Chap.
 USER_FACING_ERRORS = (
+    ChapBenchmarkError,
     ChapkitServiceStartupError,
     ChapProjectError,
     DockerUnavailableError,

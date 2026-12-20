@@ -72,12 +72,10 @@ def request_baselines(session: SessionWrapper, specification_id: int) -> list[in
         if baseline is None:
             continue
         assert baseline.id is not None
+        # The dataset is in the name because the job list has nothing else to tell two datasets' baselines apart.
+        job_name = f"{baseline.specification.dataset.name}/baseline/{model.name}"
         try:
-            worker.queue_db(
-                run_baseline,
-                baseline.id,
-                **{JOB_TYPE_KW: JobType.BASELINE, JOB_NAME_KW: f"baseline/{model.name}"},
-            )
+            worker.queue_db(run_baseline, baseline.id, **{JOB_TYPE_KW: JobType.BASELINE, JOB_NAME_KW: job_name})
         except Exception:
             logger.warning(
                 f"Could not queue baseline {model.name!r} on specification {specification_id}", exc_info=True

@@ -12,7 +12,7 @@ def test_resolve_csv_path_local_path():
     assert geojson is None
 
 
-def test_resolve_csv_path_url(tmp_path):
+def test_resolve_csv_path_url(tmp_path, caplog):
     csv_file = tmp_path / "data.csv"
     csv_file.write_text("a,b\n1,2\n")
 
@@ -25,6 +25,7 @@ def test_resolve_csv_path_url(tmp_path):
     assert path == csv_file
     assert geojson is None
     assert mock_retrieve.call_count == 2
+    assert "No locations file found" in caplog.text
 
 
 def test_resolve_csv_path_url_with_geojson(tmp_path):
@@ -45,3 +46,33 @@ def test_resolve_csv_path_url_with_geojson(tmp_path):
 
     assert path == csv_file
     assert geojson == geojson_file
+
+
+def test_resolve_csv_path_parquet_url_keeps_the_query_for_locations(tmp_path):
+    observations = tmp_path / "observations.parquet"
+    observations.write_bytes(b"PAR1")
+    locations = tmp_path / "locations.parquet"
+    locations.write_bytes(b"PAR1")
+    requested = []
+
+    def mock_retrieve(url, **kwargs):
+        requested.append(url)
+        return str(observations if "observations" in url else locations)
+
+    with patch("pooch.retrieve", side_effect=mock_retrieve):
+        path, found = resolve_csv_path("https://example.com/d/observations.parquet?token=abc")
+
+    assert (path, found) == (observations, locations)
+    assert requested[1] == "https://example.com/d/locations.parquet?token=abc"
+
+
+def test_resolve_csv_path_url_without_finding_locations(tmp_path, caplog):
+    csv_file = tmp_path / "data.csv"
+    csv_file.write_text("a,b\n1,2\n")
+
+    with patch("pooch.retrieve", return_value=str(csv_file)) as mock_retrieve:
+        path, geojson = resolve_csv_path("https://example.com/data.csv", find_locations=False)
+
+    assert (path, geojson) == (csv_file, None)
+    assert mock_retrieve.call_count == 1
+    assert "No locations file found" not in caplog.text

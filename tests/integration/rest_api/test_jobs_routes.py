@@ -10,7 +10,6 @@ from chap_core.rest_api import celery_tasks
 from chap_core.rest_api.celery_tasks import JOB_ERROR_MAX_CHARS, JobDescription, JobType, TrackedTask
 from chap_core.rest_api.job_registry import job_function, job_name_for
 from chap_core.rest_api.v1 import jobs
-from chap_core.util import redis_available
 
 client = TestClient(app)
 base_path = "/v1/jobs"
@@ -118,25 +117,25 @@ def unknown_job_id():
     return f"nonexistent-{uuid.uuid4()}"
 
 
-@pytest.mark.skipif(not redis_available(), reason="Redis not available")
+@pytest.mark.usefixtures("redis_available")
 def test_get_job_status_unknown_id_returns_404(unknown_job_id):
     response = client.get(f"{base_path}/{unknown_job_id}")
     assert response.status_code == 404, response.text
 
 
-@pytest.mark.skipif(not redis_available(), reason="Redis not available")
+@pytest.mark.usefixtures("redis_available")
 def test_cancel_job_unknown_id_returns_404(unknown_job_id):
     response = client.post(f"{base_path}/{unknown_job_id}/cancel")
     assert response.status_code == 404, response.text
 
 
-@pytest.mark.skipif(not redis_available(), reason="Redis not available")
+@pytest.mark.usefixtures("redis_available")
 def test_get_logs_unknown_id_returns_404(unknown_job_id):
     response = client.get(f"{base_path}/{unknown_job_id}/logs")
     assert response.status_code == 404, response.text
 
 
-@pytest.mark.skipif(not redis_available(), reason="Redis not available")
+@pytest.mark.usefixtures("redis_available")
 @pytest.mark.parametrize("suffix", ["database_result", "evaluation_result", "prediction_result"])
 def test_result_endpoints_unknown_id_return_404(unknown_job_id, suffix):
     response = client.get(f"{base_path}/{unknown_job_id}/{suffix}")

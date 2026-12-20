@@ -16,6 +16,7 @@ the baseline.
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import TYPE_CHECKING
 
@@ -23,7 +24,7 @@ import pandas as pd
 from sqlmodel import col, select
 
 from chap_core.assessment.evaluation import Evaluation
-from chap_core.assessment.flat_representations import FlatForecasts, FlatObserved, horizon_diff
+from chap_core.assessment.flat_representations import FlatForecasts, FlatObserved, horizon_diff, origin_periods
 from chap_core.assessment.metrics import compare_aggregated_metrics, get_comparison_description, get_metric
 from chap_core.database.database import SessionWrapper
 from chap_core.database.settings import SettingsManager
@@ -39,7 +40,6 @@ from chap_core.database.tables import (
     SpecificationBaselineStatus,
 )
 from chap_core.services.prediction_setup_service import PredictionSetupNotFoundError
-from chap_core.time_period import TimePeriod
 
 if TYPE_CHECKING:
     import pandera.pandas as pa
@@ -47,6 +47,8 @@ if TYPE_CHECKING:
 
     from chap_core.assessment.metrics.base import Metric
     from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidMetricError(Exception):
@@ -91,22 +93,28 @@ def flat_setup_observations(observations: list[PredictionSetupObservation]) -> p
     )
 
 
-def origin_periods(forecasts: pd.DataFrame) -> pd.Series:
-    """The last period each forecast row's run had data for: its target period minus its horizon."""
-    origins = {
-        (period, horizon): (TimePeriod.parse(period) - horizon * TimePeriod.parse(period).time_delta).id
-        for period, horizon in forecasts[["time_period", "horizon_distance"]].drop_duplicates().itertuples(index=False)
-    }
-    return pd.Series(
-        [origins[key] for key in zip(forecasts.time_period, forecasts.horizon_distance, strict=True)],
-        index=forecasts.index,
-    )
-
-
 def _forecast_keys(forecasts: pd.DataFrame) -> pd.Series:
     return pd.Series(
         list(zip(forecasts.location, forecasts.time_period, forecasts.horizon_distance, strict=True)),
         index=forecasts.index,
+    )
+
+
+def forecast_cell_mismatch(forecasts: pd.DataFrame, baseline_forecasts: pd.DataFrame) -> str | None:
+    """How the cells the model and the baseline forecast differ, or None when they are the same.
+
+    ``compare_aggregated_metrics`` compares the aggregate metrics stored on each backtest,
+    each computed on all of that backtest's own cells, so the comparison is only valid
+    when the two backtests forecast the same location, period and horizon cells. Backtests
+    on the same specification always should.
+    """
+    model_cells = set(_forecast_keys(forecasts))
+    baseline_cells = set(_forecast_keys(baseline_forecasts))
+    if model_cells == baseline_cells:
+        return None
+    return (
+        f"{len(model_cells - baseline_cells)} cells only in the model's forecasts, "
+        f"{len(baseline_cells - model_cells)} only in the baseline's"
     )
 
 
@@ -191,7 +199,9 @@ def get_prediction_setup_monitoring(
     """Compare a setup's backtest and live predictions with a baseline model over time for one metric.
 
     The baseline is given by name, independent of its version, and defaults to the
-    installation's default baseline model.
+    installation's default baseline model. The evaluation value compares the aggregate
+    metrics stored on the two backtests, and is None when the backtests forecast
+    different cells.
 
     Raises:
         PredictionSetupNotFoundError: setup does not exist.
@@ -221,16 +231,27 @@ def get_prediction_setup_monitoring(
     evaluation_points: list[MonitoringPoint] = []
     evaluation_value = None
     if baseline_backtest is not None:
+        baseline_forecasts = Evaluation.from_backtest(baseline_backtest).to_flat().forecasts
         evaluation_points = comparison_over_time(
             metric,
             evaluation.observations,
             evaluation.forecasts,
-            Evaluation.from_backtest(baseline_backtest).to_flat().forecasts,
+            baseline_forecasts,
             MonitoringSource.evaluation,
         )
-        evaluation_value = compare_aggregated_metrics(
-            setup.backtest.aggregate_metrics, baseline_backtest.aggregate_metrics
-        ).get(metric_id)
+        mismatch = forecast_cell_mismatch(evaluation.forecasts, baseline_forecasts)
+        if mismatch is None:
+            evaluation_value = compare_aggregated_metrics(
+                setup.backtest.aggregate_metrics, baseline_backtest.aggregate_metrics
+            ).get(metric_id)
+        else:
+            logger.warning(
+                "Not comparing the aggregate metrics of prediction setup %s with baseline %r, "
+                "since their backtests forecast different cells: %s",
+                setup_id,
+                baseline_name,
+                mismatch,
+            )
 
     baseline_predictions = [
         baseline_prediction

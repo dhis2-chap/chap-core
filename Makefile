@@ -81,12 +81,12 @@ test-debug: ## run tests with DEBUG logging and SQL echo
 test-timed: ## run tests showing timing for 20 slowest tests
 	uv run pytest -q --durations=20
 
-test-all: ## run comprehensive test suite (slow tests, docker integration, examples) in parallel
+test-all: ## run what `make test` skips: docker integration, slow tests and tests that need Redis
 	mkdir -p target runs
 	./tests/test_docker_compose_integration_flow.sh
 
 	#./tests/test_docker_compose_flow.sh   # this runs pytests inside a docker container, can be skipped
-	CHAP_DEBUG=true uv run pytest -v -n 4 --dist loadfile --durations=20 --run-slow --ignore=tests/test_documentation_slow.py
+	CHAP_DEBUG=true uv run pytest -v -n 4 --dist loadfile --durations=20 --run-slow -m "slow or redis" --ignore=tests/test_documentation_slow.py
 
 coverage: ## run tests with coverage reporting
 	@echo ">>> Running tests with coverage"

@@ -2,9 +2,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from chap_core.assessment.forecast_cells import ForecastCells
 from chap_core.assessment.metrics.crps import CRPSLog1pMetric
 from chap_core.assessment.metrics.mae import MAEMetric
-from chap_core.services.selection_bias_service import (
+from chap_core.assessment.selection_bias import (
     SelectionBiasError,
     SplitScores,
     estimate_selection_bias,
@@ -118,10 +119,14 @@ def _forecasts(error, locations=("a", "b")):
     )
 
 
+def _cells(error, locations=("a", "b")):
+    return ForecastCells.from_flat(OBSERVATIONS, _forecasts(error, locations))
+
+
 def test_split_scores_sum_each_split_on_the_forecasts_every_model_made():
     # The second model has no forecasts for org unit b, so b is left out for every model.
     split_periods, horizons, scores = split_scores(
-        MAEMetric(), OBSERVATIONS, [_forecasts(1), _forecasts(2, ("a",)), _forecasts(4)], horizon_distance=1
+        MAEMetric(), [_cells(1), _cells(2, ("a",)), _cells(4)], horizon_distance=1
     )
 
     # Horizon 1 forecasts of February to April were made from January to March.
@@ -133,9 +138,7 @@ def test_split_scores_sum_each_split_on_the_forecasts_every_model_made():
 
 
 def test_split_scores_pool_every_horizon_distance_by_default():
-    split_periods, horizons, scores = split_scores(
-        MAEMetric(), OBSERVATIONS, [_forecasts(1), _forecasts(2, ("a",)), _forecasts(4)]
-    )
+    split_periods, horizons, scores = split_scores(MAEMetric(), [_cells(1), _cells(2, ("a",)), _cells(4)])
 
     # Horizon 2 forecasts of February to April were made from December to February.
     assert horizons == [1, 2]
@@ -147,7 +150,7 @@ def test_split_scores_pool_every_horizon_distance_by_default():
 
 def test_split_scores_keep_the_forecasts_where_a_model_has_negative_samples():
     # The second model forecasts -2 everywhere. That has no log1p, and used to drop every forecast for all models.
-    _, _, scores = split_scores(CRPSLog1pMetric(), OBSERVATIONS, [_forecasts(1), _forecasts(-12), _forecasts(4)])
+    _, _, scores = split_scores(CRPSLog1pMetric(), [_cells(1), _cells(-12), _cells(4)])
 
     np.testing.assert_allclose(scores.counts, [2, 4, 4, 2])
     np.testing.assert_allclose(scores.model_sums[:, 1] / scores.counts, np.log1p(10))

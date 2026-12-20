@@ -26,8 +26,20 @@ ModelNameArg = Annotated[
 DatasetCsvArg = Annotated[
     str,
     Parameter(
-        help="Path or URL to CSV file containing disease data with columns: time_period, "
-        "location, disease_cases, and climate covariates (rainfall, temperature, etc.)"
+        name=["--dataset-csv", "--dataset"],
+        help="Path or URL to the dataset: a CSV file with columns time_period, location, disease_cases "
+        "and climate covariates (rainfall, temperature, etc.), with its polygons in a .geojson file of the "
+        "same name; or a Parquet observations file as for the REST upload, with its chap.* settings, whose "
+        "locations file is found by replacing 'observations' with 'locations' in the name "
+        "(.parquet, then .geojson). See docs/webapi/dataset-files.md.",
+    ),
+]
+
+LocationsArg = Annotated[
+    Path | None,
+    Parameter(
+        help="Locations file for the dataset, GeoJSON or GeoParquet, for a CSV or a Parquet dataset. Without it, "
+        "the file is found next to the dataset by name."
     ),
 ]
 

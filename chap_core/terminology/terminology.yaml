@@ -1,8 +1,8 @@
 # Copy of terminology.yaml from https://github.com/dhis2-chap/user-stories, synced by
 # scripts/sync_terminology.py. Do not edit it here: change a term with a pull
 # request to dhis2-chap/user-stories.
-# source-commit: 1d8d3b45bf3471b14f635003d1e1864c342799f7
-# source-date: 2026-12-04T10:38:39Z
+# source-commit: 98562614714733301513e2c861852ab90fa95f69
+# source-date: 2026-12-17T08:56:09Z
 
 # The Chap team's terminology: the names we use for Chap and its parts, and what
 # we mean by the words we use about models and evaluation. This file is the one
@@ -227,7 +227,35 @@
   definition: >-
     Cases ahead, as many possible values for each time point, not one number.
     A plot shows them as a median and bands.
-  see_also: [probabilistic-forecast, median-forecast, 80-band, 50-band]
+  see_also: [prediction, probabilistic-forecast, median-forecast, 80-band, 50-band]
+
+- id: prediction
+  term: Prediction
+  group: Models
+  status: current
+  definition: >-
+    One run of a trained model from a point in time. It uses the data up to
+    that point and gives a forecast for the periods after it.
+  note: >-
+    Often used to mean the forecast itself. For the values a model gives, say
+    "forecast".
+  details: >-
+    The word has two senses. The first is the run. The point it is made from is
+    usually now, with the latest data. A backtest also makes predictions, from
+    pretended now-points in the past: such a prediction is a hindcast.
+    `Prediction` in chap-core is the first kind only: one run of a configured
+    model on a dataset for a set number of periods, started by hand or from a
+    prediction setup. The forecasts a backtest makes are stored with the
+    backtest, not as predictions. The Modeling App calls a `Prediction` a
+    "prediction" or a "prediction run". The second sense is the output of a
+    run, where "prediction" and "forecast" mean the same thing. We say
+    "forecast" for the output: chap-core stores the forecasts of a prediction,
+    one for each period and org unit. The Modeling App still says "median
+    prediction" and "prediction interval" where this terminology has "median
+    forecast" and "80% band". The verb "predict" is also the name of the step a
+    model implements next to "train".
+  aliases: [prediction run]
+  see_also: [forecast, prediction-setup, trained-model, backtest, hindcast, pretended-now-point]
 
 - id: probabilistic-forecast
   term: Probabilistic forecast
@@ -532,6 +560,141 @@
     The model has seen data from the time it is tested on, so its score looks
     too good.
   see_also: [backtest, overfitting]
+
+- id: outbreak
+  term: Outbreak
+  group: Evaluation
+  status: proposed
+  definition: >-
+    An event where the reported cases in a place go above the outbreak
+    threshold for that place and time.
+  note: >-
+    Whether the cases count as an outbreak depends on the threshold, so the
+    same cases can be an outbreak under one signal policy and not under
+    another.
+  details: >-
+    Whether there was an outbreak is decided from the observed cases alone;
+    the forecast values play no part. In chap-core's scoring of a backtest, a
+    place and period is an outbreak at a signal level when the observed cases
+    are above that level's threshold. Each signal level has its own threshold.
+    The threshold is computed from the observations before the split, so a
+    scored period never raises its own threshold. A backtest scores the same
+    place and period once per horizon, and each horizon comes from a different
+    split with a different history. The threshold can therefore differ between
+    horizons, and with it whether the period counts as an outbreak.
+  see_also: [outbreak-threshold, signal, signal-policy]
+
+- id: outbreak-threshold
+  term: Outbreak threshold
+  group: Evaluation
+  status: proposed
+  definition: >-
+    The number of cases that the reported cases in a place must go above to
+    count as an outbreak. It marks what is more than normal for that place and
+    time, and is usually worked out from the cases reported there earlier.
+  details: >-
+    A signal policy sets, for each signal level, how the threshold is worked
+    out. A common way is to compare with the same month or week in past years:
+    for example a high percentile of those values, or their mean plus a number
+    of standard deviations. Few past years make the threshold less reliable.
+    The endemic channel (also called the epidemic channel) is properly the
+    band of normal case numbers between two percentile lines (for example the
+    25th and 75th); the threshold is its upper line, though chap-core's code
+    sometimes calls the line itself "the channel". The past years a threshold
+    is computed from are sometimes called baseline years; that has nothing to
+    do with a baseline model.
+  aliases: [epidemic threshold]
+  see_also: [outbreak, signal-policy]
+
+- id: signal
+  term: Signal
+  group: Evaluation
+  status: proposed
+  definition: >-
+    A warning about a possible outbreak in a place in a coming period. It is
+    raised when the forecast gives a high enough chance, for example 50%, that
+    the cases there will go above the outbreak threshold.
+  note: >-
+    A signal comes from a forecast, an outbreak from the cases that were
+    reported. One can occur without the other.
+  details: >-
+    A signal is raised at a signal level. The signal policy gives each level
+    its own threshold and its own chance: with a chance of 50%, the level
+    fires when at least half of the forecast's samples are above the level's
+    threshold. In a backtest, signals are compared with the outbreaks that
+    happened, which gives the false alarms and the missed outbreaks.
+    chap-core's code calls a signal an alert, and its examples also name one
+    of the levels "alert".
+  aliases: [alert, Alert]
+  see_also: [outbreak, outbreak-threshold, signal-policy, false-alarm, missed-outbreak]
+
+- id: signal-policy
+  term: Signal policy
+  group: Evaluation
+  status: proposed
+  definition: >-
+    A set of signal levels for raising signals. Each level has its own
+    outbreak threshold, which decides what counts as an outbreak at that
+    level, and its own chance, which decides when the forecast raises a
+    signal.
+  details: >-
+    A named, ordered list of signal levels, from least to most severe (for
+    example monitor, alert, action). Each level has a name, a rule for its
+    outbreak threshold, the chance at which it fires, and optionally the
+    response action that goes with it. A prediction setup raises signals with
+    a signal policy, and a backtest can be scored against one. chap-core's
+    code calls it an alert policy.
+  aliases: [alert policy, AlertPolicy]
+  see_also: [signal, outbreak-threshold, prediction-setup]
+
+- id: false-alarm
+  term: False alarm
+  group: Evaluation
+  status: proposed
+  definition: A signal for a place and period where no outbreak happened.
+  details: >-
+    A false positive. When signals that went out are judged afterwards, a
+    signal can look like a false alarm because it worked: people acted on it
+    and prevented the outbreak, and only the reported cases are seen.
+  aliases: [false positive]
+  see_also: [signal, missed-outbreak, specificity]
+
+- id: missed-outbreak
+  term: Missed outbreak
+  group: Evaluation
+  status: proposed
+  definition: An outbreak that no signal was raised for.
+  details: A false negative.
+  aliases: [false negative]
+  see_also: [outbreak, false-alarm, sensitivity]
+
+- id: sensitivity
+  term: Sensitivity
+  group: Evaluation
+  status: proposed
+  definition: >-
+    The share of outbreaks that a signal was raised for. High sensitivity
+    means few outbreaks are missed.
+  details: >-
+    TP / (TP + FN), worked out for each signal level. It is undefined when
+    there were no outbreaks in the test period, and uncertain when there were
+    only a few.
+  aliases: [true positive rate, recall]
+  see_also: [specificity, missed-outbreak, signal]
+
+- id: specificity
+  term: Specificity
+  group: Evaluation
+  status: proposed
+  definition: >-
+    Of the places and periods without an outbreak, the share that no signal
+    was raised for. High specificity means few false alarms.
+  details: >-
+    TN / (TN + FP), worked out for each signal level. It is undefined when
+    every period in the test had an outbreak; it must then not be read as "no
+    false alarms".
+  aliases: [true negative rate]
+  see_also: [sensitivity, false-alarm, signal]
 
 # --- Words with a specific sense on the Model Marketplace ---
 

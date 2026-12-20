@@ -214,7 +214,6 @@ def test_backtest_params_migration_derives_stride(split_ids, expected):
     assert module.derive_stride(split_ids) == expected
 
 
-@pytest.mark.slow
 class TestAlembicMigrations:
     """Test the full alembic migration chain against a real PostgreSQL database."""
 
@@ -290,11 +289,15 @@ class TestAlembicMigrations:
             current = result.scalar_one()
             assert current == head_rev
 
-    def test_upgrade_applies_after_generic_startup_migration(self, engine):
+    @pytest.mark.parametrize("create_all_ran_first", [False, True])
+    def test_upgrade_applies_after_generic_startup_migration(self, engine, create_all_ran_first):
         """
         create_db_and_tables adds missing columns from model metadata before it
         runs Alembic, so the columns of the versioning migration can already
         exist. The migration must still run its backfills and constraint swap.
+
+        It then runs create_all, which makes tables added by later migrations in
+        their current shape, with every column the model has gained since.
         """
         from alembic import command
 
@@ -340,6 +343,8 @@ class TestAlembicMigrations:
                 conn.execute(sa.text(f"UPDATE backtest SET {column} = 0"))
             conn.execute(sa.text("ALTER TABLE backtest ADD COLUMN future_weather_provider VARCHAR"))
             conn.execute(sa.text("UPDATE backtest SET future_weather_provider = ''"))
+            if create_all_ran_first:
+                SQLModel.metadata.create_all(conn)
             conn.commit()
 
         command.upgrade(alembic_cfg, "head")
@@ -618,7 +623,6 @@ class TestAlembicMigrations:
         assert len(heads) == 1, f"Expected 1 head, found {len(heads)}: {heads}"
 
 
-@pytest.mark.slow
 def test_target_column_migration_preserves_and_separates_specifications(engine):
     from alembic import command
     from chap_core.assessment.evaluation_setup import EvaluationSetup
@@ -677,7 +681,6 @@ def test_target_column_migration_preserves_and_separates_specifications(engine):
     command.upgrade(cfg, "head")
 
 
-@pytest.mark.slow
 def test_prediction_alert_policy_migration_clears_startup_placeholders(engine, alert_prediction):
     from alembic import command
 
@@ -708,7 +711,6 @@ def test_prediction_alert_policy_migration_clears_startup_placeholders(engine, a
     assert any(fk["referred_table"] == "alertpolicy" for fk in foreign_keys)
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("generic_migration_ran_first", [False, True])
 def test_alert_policy_output_codes_migration(engine, alert_prediction, generic_migration_ran_first):
     from alembic import command
@@ -775,7 +777,6 @@ def _current_revision(engine):
         return conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one()
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("stored_revision", ["a7b8c9d0e1f2", "e99c0d1cc249"])
 def test_startup_leaves_columns_to_alembic_once_it_manages_the_schema(engine, monkeypatch, caplog, stored_revision):
     """Startup must not add a column ahead of the Alembic revision that adds it (CLIM-1868).
@@ -805,7 +806,6 @@ def test_startup_leaves_columns_to_alembic_once_it_manages_the_schema(engine, mo
         assert conn.execute(sa.text("SELECT target_column FROM dataset")).scalar_one() == "disease_cases"
 
 
-@pytest.mark.slow
 def test_startup_still_adds_missing_columns_to_a_database_without_alembic(engine, monkeypatch, caplog):
     from alembic.script import ScriptDirectory
 
@@ -901,7 +901,6 @@ def test_startup_keeps_the_logging_chap_set_up(engine, monkeypatch, caplog):
 _SCHEMA_AT_GENERIC_REVISION = PROJECT_ROOT / "tests" / "fixtures" / "schema_at_generic_schema_revision.json"
 
 
-@pytest.mark.slow
 def test_migrations_add_every_model_column_after_the_generic_schema_revision(engine, monkeypatch, caplog):
     """A model column without an Alembic revision would be missing in production (CLIM-1868)."""
     from alembic import command

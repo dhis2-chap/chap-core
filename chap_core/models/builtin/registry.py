@@ -42,6 +42,9 @@ class BuiltinModelSpec:
     supported_period_type: PeriodType = PeriodType.any
     required_covariates: tuple[str, ...] = ()
     role: ModelTemplateRole | None = None
+    author: str = "CHAP team"
+    organization: str | None = "HISP Centre, University of Oslo"
+    contact_email: str | None = "chap@dhis2.org"
 
 
 class BuiltinModel(abc.ABC):

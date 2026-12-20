@@ -1,4 +1,5 @@
 import datetime
+import shutil
 import typing
 
 import fakeredis
@@ -389,24 +390,38 @@ def seeded_database_url(tmp_path):
     return f"sqlite:///{db_path}"
 
 
-@pytest.fixture
-def base_engine(seeded_database_url):
-    from sqlalchemy import create_engine, event
-    from sqlmodel import SQLModel, Session
+@pytest.fixture(scope="session")
+def seeded_template_path(tmp_path_factory, _cache_github_fetches):
+    """A database file with the schema and the seeded models, built once per test worker.
 
+    Seeding fetches model configurations through the GitHub cache, so the cache has to be set up first.
+    """
+    from sqlalchemy import create_engine
+    from sqlmodel import SQLModel
+
+    from chap_core.database.model_template_seed import seed_configured_models_from_config_dir
+
+    path = tmp_path_factory.mktemp("seeded_template") / "template.sqlite"
+    engine = create_engine(f"sqlite:///{path}")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        seed_configured_models_from_config_dir(session, skip_chapkit_models=True)
+    engine.dispose()
+    return path
+
+
+@pytest.fixture
+def base_engine(seeded_database_url, seeded_template_path):
+    """An engine on the test's own copy of the seeded template. Copying is much faster than seeding again."""
+    from sqlalchemy import create_engine, event
+
+    shutil.copy(seeded_template_path, seeded_database_url.removeprefix("sqlite:///"))
     engine = create_engine(seeded_database_url, connect_args={"check_same_thread": False})
 
     @event.listens_for(engine, "connect")
     def enable_foreign_keys(connection, _record):
         connection.execute("PRAGMA foreign_keys=ON")
 
-    SQLModel.metadata.drop_all(engine)
-    SQLModel.metadata.create_all(engine)
-
-    from chap_core.database.model_template_seed import seed_configured_models_from_config_dir
-
-    with Session(engine) as session:
-        seed_configured_models_from_config_dir(session, skip_chapkit_models=True)
     return engine
 
 

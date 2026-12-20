@@ -142,7 +142,7 @@ services:
         target: /data/pytensor
   redis:
     restart: unless-stopped
-    image: valkey/valkey:8@sha256:5032c4dd7abe08d6fd9382054608183e2bf1f7e3895ef619b8784698454325f7
+    image: valkey/valkey:8@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
     # Job status and logs live here; append-only on a volume keeps them across restarts.
     command: ["valkey-server", "--appendonly", "yes"]
     volumes:

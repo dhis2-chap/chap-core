@@ -104,8 +104,14 @@ like "ML in chap_core" is actually tooling around models, or evaluation statisti
     data or than a year, uses the longest shorter horizon that has them. A single
     change gives no spread, so more changes further down this order are preferred.
     Without any, the last value is forecast unchanged.
+  - `recent_mean` and `seasonal_shift_recent_mean`: as `persistence` and
+    `seasonal_shift_persistence`, with the last observed value replaced by the mean of
+    the three periods ending at the last observed one, in the forecast and in the
+    differences and changes. A missing value among the three periods is left out of
+    the mean. `recent_mean` is ported from Harsha Chamara Hewage's R model
+    [mean](https://github.com/chap-models/mean), who is its author in the spec.
 
-  All four forecast with the observed values (or observed ratios and differences)
+  All of them forecast with the observed values (or observed ratios and differences)
   themselves, with no random sampling or interpolation, as 101 samples
   (`empirical.N_SAMPLES`). `empirical.even_samples` makes the middle sample the exact
   median of a group's values and repeats each sorted value about equally often around
