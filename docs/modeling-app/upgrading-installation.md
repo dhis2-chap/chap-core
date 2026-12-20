@@ -34,6 +34,13 @@ docker compose run --rm --no-deps -T --entrypoint tar worker -C /data -cf - data
 
     The API refuses to start if it cannot write to the `datasets` volume, or if none of the stored datasets has its folder there, which means the volume or `CHAP_DATA` is not the one they were written to. A dataset whose folder alone is missing is logged as an error at startup.
 
+    The check cannot tell a missing volume from folders deleted outside Chap, so an install with one stored dataset whose folder is lost refuses to start too. To recover, restore the `datasets` volume from the backup. If the folder is gone for good, list the datasets stored as files, clear the file location of the lost one so the API starts, then delete that dataset through the API. If backtests or predictions still use it, the delete names them; delete those first:
+
+    ```console
+    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c "SELECT id, name, storage_path FROM dataset WHERE storage_path IS NOT NULL"'
+    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c "UPDATE dataset SET storage_path = NULL WHERE id = <id>"'
+    ```
+
 !!! note "The API now runs as user 1002"
     The API and worker images both run as uid and gid 1002, so both can write the volumes they share. The worker already ran as 1002, so the volumes it created need no change; the API ran as 1000 before. The standard Compose files need no change. If you mount a writable host folder or volume into the API yourself, give it to the new user before you start the new version, for example `sudo chown -R 1002:1002 <folder>`.
 
