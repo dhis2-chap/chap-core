@@ -881,6 +881,51 @@ def test_upgrading_moves_datasets_stored_as_rows_to_files(engine):
 
 
 @pytest.mark.slow
+def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monkeypatch, caplog):
+    """A retried startup must not leave a full set of dataset folders behind for every failed commit."""
+    from alembic import command
+
+    from chap_core.database import dataset_store
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    SQLModel.metadata.create_all(engine)
+    cfg = _make_alembic_cfg(engine)
+    command.stamp(cfg, "head")
+    command.downgrade(cfg, "b197b5ecfd4a")
+    with engine.begin() as conn:
+        conn.execute(sa.text("INSERT INTO dataset (id, name, covariates) VALUES (41, 'old', '[\"disease_cases\"]')"))
+        conn.execute(
+            sa.text(
+                "INSERT INTO observation (dataset_id, org_unit, period, feature_name, value) "
+                "VALUES (41, 'A', '202401', 'disease_cases', 1)"
+            )
+        )
+    commit = sa.engine.Connection.commit
+    failed = []
+
+    def commit_failing_once_after_the_move(self):
+        folders = dataset_store.datasets_dir()
+        if not failed and folders.is_dir() and any(folders.iterdir()):
+            failed.append(True)
+            raise sa.exc.OperationalError("COMMIT", {}, Exception("connection lost"))
+        commit(self)
+
+    monkeypatch.setattr(sa.engine.Connection, "commit", commit_failing_once_after_the_move)
+
+    _start_up(engine, monkeypatch, caplog)
+
+    assert failed
+    with engine.connect() as conn:
+        storage_path = conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one()
+    assert list(dataset_store.datasets_dir().iterdir()) == [dataset_store.folder_of(storage_path)]
+    # The module shares its database; later tests start Chap with another data directory.
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM dataset"))
+
+
+@pytest.mark.slow
 def test_startup_keeps_the_logging_chap_set_up(engine, monkeypatch, caplog):
     """The migrations must not apply alembic.ini's logging, which would hide what startup logs after them."""
     import logging

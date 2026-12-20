@@ -14,8 +14,9 @@ fails, every reason is logged, the folders are removed and the database is left 
 starting again retries them all. The rows are then pointed at their folders and the observation
 rows deleted in the migration's transaction. On Postgres, the table is then truncated once empty,
 so the database gives back the rows' space, indexes included, at the upgrade rather than at the
-next vacuum. The downgrade refuses while any dataset is stored as files: going back to an older
-version means restoring a backup.
+next vacuum. The written folders are listed in the Alembic config's `attributes[WRITTEN_FOLDERS]`,
+so a caller whose commit then fails can remove them. The downgrade refuses while any dataset is
+stored as files: going back to an older version means restoring a backup.
 
 This revision writes file format version 1 with its own copy of the writer, into
 `<CHAP_DATA>/datasets` on disk, and reads the tables through plain SQL, so later changes to Chap's
@@ -65,6 +66,9 @@ DATASETS_FOLDER = "datasets"
 KEY = ["location", "time_period", "feature_name"]
 CHUNK_ROWS = 100_000
 LOCATION_PROPERTIES = ("name", "parent", "level")
+# The Alembic config attribute listing the storage paths of the folders the move wrote, for a caller whose
+# commit fails to remove.
+WRITTEN_FOLDERS = "chap.dataset_move.written_folders"
 
 dataset_table = sa.table(
     "dataset",
@@ -96,7 +100,7 @@ class DatasetMoveError(RuntimeError):
 def upgrade() -> None:
     if context.is_offline_mode():
         raise RuntimeError("Moving datasets to files needs a live database; it cannot be written as SQL")
-    move_all(op.get_bind())
+    move_all(op.get_bind(), context.config.attributes.setdefault(WRITTEN_FOLDERS, []))
 
 
 def downgrade() -> None:
@@ -119,8 +123,11 @@ def downgrade() -> None:
         )
 
 
-def move_all(connection: sa.Connection) -> int:
+def move_all(connection: sa.Connection, written_folders: list[str] | None = None) -> int:
     """Move every dataset still stored as rows and return how many moved; the caller commits.
+
+    The storage paths of the folders written are added to ``written_folders``, for the caller to remove
+    if its commit fails.
 
     Raises:
         DatasetMoveError: a dataset could not be moved; each one is named with its reason, and
@@ -164,6 +171,8 @@ def move_all(connection: sa.Connection) -> int:
         for folder, _ in written.values():
             shutil.rmtree(folder, ignore_errors=True)
         raise
+    if written_folders is not None:
+        written_folders.extend(f"{DATASETS_FOLDER}/{folder.name}" for folder, _ in written.values())
     logger.info("Moved %d dataset(s) to files", len(ids))
     return len(ids)
 

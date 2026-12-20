@@ -54,6 +54,8 @@ logger = logging.getLogger(__name__)
 _GENERIC_SCHEMA_ALEMBIC_REVISION = "a7b8c9d0e1f2"
 
 _ALEMBIC_INI_PATH = Path(__file__).parent.parent.parent / "alembic.ini"
+# The Alembic config attribute in which the dataset move revision (d41e7a9c2b85) lists the folders it wrote.
+_DATASET_MOVE_WRITTEN_FOLDERS = "chap.dataset_move.written_folders"
 
 # Forecast rows inserted per statement when storing a backtest; each carries its samples.
 FORECAST_INSERT_BATCH_SIZE = 5_000
@@ -839,10 +841,13 @@ class SessionWrapper:
             self.session.add(row)
 
 
-def _run_alembic_migrations(engine):
+def _run_alembic_migrations(engine, uncommitted_folders: list[str] | None = None):
     """
     Run Alembic migrations programmatically.
     This is called after the custom migration system to apply any Alembic-managed schema changes.
+
+    When the migrations fail after the dataset move wrote its folders, those folders are removed, and
+    the ones that cannot be checked yet are added to ``uncommitted_folders`` for the next attempt.
     """
     from alembic.config import Config
     from alembic.migration import MigrationContext
@@ -887,10 +892,15 @@ def _run_alembic_migrations(engine):
                     )
                     return
 
-            command.upgrade(alembic_cfg, "head")
-            # The revision check above autobegins a transaction on this connection, and
-            # Alembic does not commit a transaction it did not start.
-            connection.commit()
+            try:
+                command.upgrade(alembic_cfg, "head")
+                # The revision check above autobegins a transaction on this connection, and
+                # Alembic does not commit a transaction it did not start.
+                connection.commit()
+            except BaseException:
+                if uncommitted_folders is not None:
+                    uncommitted_folders.extend(alembic_cfg.attributes.get(_DATASET_MOVE_WRITTEN_FOLDERS, []))
+                raise
 
         logger.info("Completed Alembic migrations successfully")
 
@@ -898,7 +908,34 @@ def _run_alembic_migrations(engine):
         # Continuing on a partially migrated schema leaves alembic_version stalled and
         # every later revision skipped, so startup has to fail here.
         logger.error(f"Error during Alembic migrations: {e}", exc_info=True)
+        # After the connection above has rolled back, so the check does not wait on the migration's locks.
+        if uncommitted_folders:
+            _remove_unclaimed_dataset_folders(engine, uncommitted_folders)
         raise
+
+
+def _remove_unclaimed_dataset_folders(engine: Engine, storage_paths: list[str]) -> None:
+    """Remove the folders a dataset move wrote but did not commit, and take them off ``storage_paths``.
+
+    A commit that raised may still have gone through, so a folder that a dataset points at is kept.
+    When the database cannot be asked, every folder stays on the list for the next attempt.
+    """
+    if not storage_paths:
+        return
+    try:
+        with Session(engine) as session:
+            claimed = set(
+                session.exec(select(DataSet.storage_path).where(col(DataSet.storage_path).in_(storage_paths))).all()
+            )
+    except sqlalchemy.exc.SQLAlchemyError:
+        logger.warning("Could not check the dataset folders of a move that failed; checking again on retry")
+        return
+    unclaimed = [path for path in storage_paths if path not in claimed]
+    for path in unclaimed:
+        dataset_store.remove_dataset_folder(path)
+    if unclaimed:
+        logger.warning("Removed %d dataset folder(s) written by a move that was not committed", len(unclaimed))
+    storage_paths.clear()
 
 
 def dispose_engine_after_fork() -> None:
@@ -920,8 +957,12 @@ def create_db_and_tables():
     if engine is not None:
         logger.info("Engine set. Creating tables")
         n = 0
+        # Folders a failed attempt's dataset move wrote, which could not be checked and removed then.
+        uncommitted_folders: list[str] = []
         while n < 30:
             try:
+                _remove_unclaimed_dataset_folders(engine, uncommitted_folders)
+
                 # Step 1: Run custom migrations for backward compatibility (v1.0.17, etc.)
                 _run_generic_migration(engine)
 
@@ -929,7 +970,7 @@ def create_db_and_tables():
                 SQLModel.metadata.create_all(engine)
 
                 # Step 3: Run Alembic migrations for future schema changes
-                _run_alembic_migrations(engine)
+                _run_alembic_migrations(engine, uncommitted_folders)
 
                 logger.info("Table created and migrations completed")
                 break
