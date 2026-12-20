@@ -41,7 +41,9 @@ class DatasetDiagnostics(BaseModel):
     first_period: str | None
     last_period: str | None
     covariates: list[str]
-    missing_value_counts: dict[str, int] = Field(description="Number of stored NULL or NaN observations per feature.")
+    missing_value_counts: dict[str, int] = Field(
+        description="Number of missing (null or NaN) values per feature, over every location and period of the dataset."
+    )
 
 
 class DiagnosticLogs(BaseModel):
