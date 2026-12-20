@@ -272,9 +272,17 @@ def test_volume_owner_hands_every_chap_volume_to_the_image_user(compose_file):
         assert services[name]["depends_on"]["volume-owner"] == {"condition": "service_completed_successfully"}, (
             f"{compose_file}: '{name}' must not start before volume-owner has finished"
         )
-    script = owner["command"][-1]
-    for dockerfile in IMAGE_TO_DOCKERFILE.values():
-        uid = _image_uid(dockerfile)
-        assert f"= {uid} ]" in script and f"chown -h {uid} " in script, (
-            f"{compose_file}: volume-owner does not hand volumes to {uid}, the user of {dockerfile}"
-        )
+    worker = services["worker"]
+    assert (owner.get("image"), owner.get("build")) == (worker.get("image"), worker.get("build")), (
+        f"{compose_file}: volume-owner must run from the worker image, so it needs no image of its own "
+        f"and hands the volumes to the chap user that image defines"
+    )
+    assert '"$$(id -u chap):$$(id -g chap)"' in owner["entrypoint"][-1], (
+        f"{compose_file}: volume-owner must read the owner from the image's chap user, not a fixed number"
+    )
+
+
+def test_api_and_worker_images_run_as_the_same_user():
+    """They share the logs and datasets volumes, which only one uid and gid can own."""
+    users = {dockerfile: _image_uid(dockerfile) for dockerfile in IMAGE_TO_DOCKERFILE.values()}
+    assert len(set(users.values())) == 1, f"the images run as different users: {users}"

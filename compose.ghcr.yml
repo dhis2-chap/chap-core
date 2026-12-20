@@ -143,11 +143,13 @@ services:
       - type: volume
         source: pytensor
         target: /data/pytensor
-  # One-shot: hands every chap-core volume to uid and gid 1000, the user chap and worker run as.
-  # Workers before this release ran as 1002, so their volumes are owned by it. A volume already
-  # at 1000 is skipped; the top folder is handed over last, so a stopped run resumes next start.
+  # One-shot: hands every chap-core volume to the chap user of the worker image (uid and gid 1000),
+  # the user chap and worker run as. Workers before this release ran as 1002, so their volumes are
+  # owned by it. Runs from the worker image, so it needs no image of its own. The top folder of a
+  # volume is handed over last, so a run that is stopped halfway goes on at the next start.
   volume-owner:
-    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    image: ghcr.io/dhis2-chap/chap-worker:${CHAP_IMAGE_TAG:-latest}
+    platform: linux/amd64
     restart: "no"
     user: root
     network_mode: none
@@ -159,15 +161,19 @@ services:
     cap_add:
       - CHOWN
       - DAC_READ_SEARCH
-    command:
+    healthcheck:
+      disable: true
+    entrypoint:
       - sh
       - -c
       - |
+        owner="$$(id -u chap):$$(id -g chap)"
         for d in /volumes/*; do
-          [ "$$(stat -c %u:%g "$$d")" = 1000:1000 ] && continue
-          echo "volume-owner: handing $$d to 1000:1000"
-          find "$$d" -mindepth 1 \( ! -user 1000 -o ! -group 1000 \) -exec chown -h 1000:1000 {} + || exit 1
-          chown 1000:1000 "$$d" || exit 1
+          changed=$$(find "$$d" \( ! -user "$${owner%:*}" -o ! -group "$${owner#*:}" \) -print | wc -l)
+          [ "$$changed" -eq 0 ] && continue
+          echo "volume-owner: handing $$changed entries in $$d to $$owner"
+          find "$$d" -mindepth 1 \( ! -user "$${owner%:*}" -o ! -group "$${owner#*:}" \) -exec chown -h "$$owner" {} + || exit 1
+          chown "$$owner" "$$d" || exit 1
         done
     volumes:
       - logs:/volumes/logs

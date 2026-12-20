@@ -25,7 +25,7 @@ This is a short example for how to setup Chap-core locally as a service using do
    - `worker` for executing the incoming work requests from queue
    - `chap` containing the main functionality and the rest-api
    - `postgres` for storing chap-related data
-   - `volume-owner`, which runs once at each start, before `chap` and `worker`. It gives the Chap volumes to the user `chap` and `worker` run as (uid and gid 1000), then exits
+   - `volume-owner`, which runs once at each start, before `chap` and `worker`, from the worker image. It gives the files in the Chap volumes to the user `chap` and `worker` run as (uid and gid 1000), then exits
 
 4. Check that the chap rest api works by going to http://localhost:8000/docs
 
