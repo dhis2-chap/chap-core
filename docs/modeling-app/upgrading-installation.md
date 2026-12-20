@@ -98,8 +98,10 @@ For latest release go to: [https://github.com/dhis2-chap/chap-core/releases](htt
 
     Install uv first if you do not have it, as described in the [prerequisites](fresh-installation.md#prerequisites). `chap-admin` ships with chap-core 2.4.0 and later. Use only `compose.yml` and `compose.marketplace.yml` from then on. Running both overlays starts two EWARS services under the same id, and Chap sends work to whichever registered last. Backtests made with the old EWARS model are kept.
 
+Stop every container before you start the new version. Do not skip this step: a worker of the previous version still running while the new API moves the datasets to files can save a dataset the old way, and Chap then cannot read that dataset.
+
 ```console
-# Stop all containers first
+# Stop all containers first (required)
 docker compose -f compose.yml -f compose.marketplace.yml down
 
 # Spin the containers up with --build to get new changes
