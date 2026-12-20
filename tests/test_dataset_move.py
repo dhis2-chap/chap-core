@@ -132,6 +132,8 @@ def test_a_dataset_without_observations_moves_to_an_empty_file(engine):
         move_all(session)
         assert _dataset(session, dataset_id).storage_path is not None
         assert DataSetManager(session).observations(dataset_id) == []
+        # The key columns are text even with no rows, so a read filtered on them answers nothing.
+        assert DataSetManager(session).feature_values(dataset_id, "disease_cases", org_units=["A"]) == []
 
 
 def test_a_dataset_that_fails_leaves_every_dataset_as_rows_and_no_folder(engine):

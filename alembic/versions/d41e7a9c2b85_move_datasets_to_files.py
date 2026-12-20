@@ -300,7 +300,15 @@ def _write_folder(folder: Path, observations: pd.DataFrame, geojson: dict | None
             b"chap.provenance": b"{}",
         }
         observations = observations.sort_values(["location", "time_period"], kind="stable")
-        table = pa.Table.from_pandas(observations, preserve_index=False)
+        # Explicit types: an empty dataset would otherwise get null-typed key columns, which filtered reads reject.
+        schema = pa.schema(
+            [
+                pa.field("location", pa.string()),
+                pa.field("time_period", pa.string()),
+                *(pa.field(name, pa.float64()) for name in observations.columns[2:]),
+            ]
+        )
+        table = pa.Table.from_pandas(observations, schema=schema, preserve_index=False)
         table = table.replace_schema_metadata({**(table.schema.metadata or {}), **keys})
         observations_path = temporary / "observations.parquet"
         pq.write_table(table, observations_path, compression="zstd", row_group_size=20_000, write_page_index=True)
