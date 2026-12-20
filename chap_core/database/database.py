@@ -969,7 +969,8 @@ def wait_for_migrated_database(database_url: str, poll_seconds: float = 5.0) -> 
             except sqlalchemy.exc.OperationalError:
                 pass
             if not waiting:
-                logger.info("Waiting for the API to migrate the database before taking jobs")
+                # A warning: Celery sets up logging only after this runs, and Python shows only warnings until then.
+                logger.warning("Waiting for the API to migrate the database before taking jobs")
                 waiting = True
             time.sleep(poll_seconds)
     finally:
