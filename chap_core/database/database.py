@@ -9,6 +9,7 @@ import psycopg2
 import sqlalchemy
 from sqlalchemy import Engine, insert
 from sqlalchemy.orm import selectinload
+from sqlalchemy.pool import NullPool
 from sqlmodel import Session, SQLModel, col, create_engine, select
 from sqlmodel.sql.expression import SelectOfScalar
 
@@ -936,6 +937,43 @@ def _remove_unclaimed_dataset_folders(engine: Engine, storage_paths: list[str]) 
     if unclaimed:
         logger.warning("Removed %d dataset folder(s) written by a move that was not committed", len(unclaimed))
     storage_paths.clear()
+
+
+def database_is_migrated(engine: Engine) -> bool:
+    """Whether the API has migrated the database for this release.
+
+    True at this release's newest Alembic revision, and at a revision this release does not know,
+    which a newer release wrote before the image was rolled back (see ``_run_alembic_migrations``).
+    """
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    with engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_revision()
+    if current is None:
+        return False
+    script = ScriptDirectory.from_config(Config(str(_ALEMBIC_INI_PATH)))
+    return current in script.get_heads() or current not in {revision.revision for revision in script.walk_revisions()}
+
+
+def wait_for_migrated_database(database_url: str, poll_seconds: float = 5.0) -> None:
+    """Block until the API has migrated the database, however long its upgrade takes."""
+    probe = create_engine(database_url, poolclass=NullPool)
+    try:
+        waiting = False
+        while True:
+            try:
+                if database_is_migrated(probe):
+                    return
+            except sqlalchemy.exc.OperationalError:
+                pass
+            if not waiting:
+                logger.info("Waiting for the API to migrate the database before taking jobs")
+                waiting = True
+            time.sleep(poll_seconds)
+    finally:
+        probe.dispose()
 
 
 def dispose_engine_after_fork() -> None:

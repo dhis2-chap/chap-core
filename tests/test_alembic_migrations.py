@@ -925,6 +925,28 @@ def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monke
         conn.execute(sa.text("DELETE FROM dataset"))
 
 
+def test_the_database_counts_as_migrated_at_the_newest_revision_or_a_newer_one(engine, postgres_container):
+    from alembic import command
+
+    from chap_core.database.database import database_is_migrated, wait_for_migrated_database
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    assert not database_is_migrated(engine)
+    SQLModel.metadata.create_all(engine)
+    cfg = _make_alembic_cfg(engine)
+    command.stamp(cfg, "head")
+    assert database_is_migrated(engine)
+    wait_for_migrated_database(postgres_container.get_connection_url(), poll_seconds=0)
+    command.downgrade(cfg, "b197b5ecfd4a")
+    assert not database_is_migrated(engine)
+    # An image rolled back after a newer release migrated the database
+    with engine.begin() as conn:
+        conn.execute(sa.text("UPDATE alembic_version SET version_num = 'ffffffffffff'"))
+    assert database_is_migrated(engine)
+
+
 @pytest.mark.slow
 def test_startup_keeps_the_logging_chap_set_up(engine, monkeypatch, caplog):
     """The migrations must not apply alembic.ini's logging, which would hide what startup logs after them."""

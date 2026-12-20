@@ -69,6 +69,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      worker:
+        condition: service_started
       postgres:
         condition: service_healthy
 
@@ -78,9 +80,6 @@ services:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      # The API moves datasets stored as rows to files before it is healthy; no job may run before that
-      chap:
         condition: service_healthy
     image: ghcr.io/dhis2-chap/chap-worker:${CHAP_IMAGE_TAG:-latest}
     platform: linux/amd64

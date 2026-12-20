@@ -17,7 +17,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
 from ..auth.context import current_principal_id, principal_scope
-from ..database.database import SessionWrapper
+from ..database.database import SessionWrapper, wait_for_migrated_database
 from ..log_config import CHAP_LOGS_DIR, get_status_logger
 from ..settings import get_settings, load_dotenv_file
 from ..util import load_redis
@@ -289,6 +289,17 @@ class TrackedTask(Task):
                 "end_time": datetime.now(UTC).isoformat(),
             },
         )
+
+
+@signals.celeryd_init.connect
+def wait_for_database_migrations(**_kwargs):
+    """Take no job until the API has migrated the database, which after an upgrade includes moving datasets to files.
+
+    Only `celery worker` sends this signal, so workers that tests start in process do not wait.
+    """
+    database_url = get_settings().database_url
+    if database_url:
+        wait_for_migrated_database(database_url)
 
 
 @signals.task_failure.connect
