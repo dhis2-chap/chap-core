@@ -22,6 +22,7 @@ from ..log_config import CHAP_LOGS_DIR, get_status_logger
 from ..settings import get_settings, load_dotenv_file
 from ..util import load_redis
 from .job_registry import job_function, job_name_for, json_args, json_kwargs, resolve_job
+from .worker_folders import check_worker_folders
 
 ReturnType = TypeVar("ReturnType")
 
@@ -295,8 +296,11 @@ class TrackedTask(Task):
 def wait_for_database_migrations(**_kwargs):
     """Take no job until the API has migrated the database, which after an upgrade includes moving datasets to files.
 
-    Only `celery worker` sends this signal, so workers that tests start in process do not wait.
+    Only `celery worker` sends this signal, so workers that tests start in process do not wait. It first
+    stops the worker if it cannot write its folders, which is what an older compose file leaves after an
+    upgrade.
     """
+    check_worker_folders()
     database_url = get_settings().database_url
     if database_url:
         wait_for_migrated_database(database_url)

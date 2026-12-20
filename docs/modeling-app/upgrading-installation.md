@@ -44,7 +44,7 @@ docker compose run --rm --no-deps -T --entrypoint tar worker -C /data -cf - data
 !!! note "The worker now runs as user 1000"
     The API and worker images both run as uid and gid 1000, so both can write the volumes they share. The worker ran as 1002 before, so the volumes it created are owned by 1002. With the standard Compose files you need to do nothing: before the API and the worker start, the `volume-owner` service gives every file in the Chap volumes that is not owned by 1000 to 1000. It runs from the worker image, so there is no other image to pull. It changes only who owns each file, not its contents, so even large model caches take seconds. `docker compose logs volume-owner` names each volume it changes.
 
-    Use the new `compose.ghcr.yml` or `compose.yml` from this version. A compose file from an earlier version has no `volume-owner`, so with it the new worker cannot write to its volumes. If you downloaded `compose.ghcr.yml` on its own, download it again before you pull the new images.
+    Use the new `compose.ghcr.yml` or `compose.yml` from this version. A compose file from an earlier version has no `volume-owner`, so with it the new worker cannot write to its volumes: it stops at startup with an error that names each folder it cannot write to. If you downloaded `compose.ghcr.yml` on its own, download it again before you pull the new images.
 
     If you mount a writable host folder or volume into the API or the worker yourself, give it to the new user before you start the new version, for example `sudo chown -R 1000:1000 <folder>`.
 
