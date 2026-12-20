@@ -893,7 +893,8 @@ def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monke
     SQLModel.metadata.create_all(engine)
     cfg = _make_alembic_cfg(engine)
     command.stamp(cfg, "head")
-    command.downgrade(cfg, "b197b5ecfd4a")
+    # From before the storage columns, as a real upgrade starts: a failed commit rolls them back too.
+    command.downgrade(cfg, "c7d8e9f0a1b2")
     with engine.begin() as conn:
         conn.execute(sa.text("INSERT INTO dataset (id, name, covariates) VALUES (41, 'old', '[\"disease_cases\"]')"))
         conn.execute(

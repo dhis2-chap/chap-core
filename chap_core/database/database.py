@@ -919,14 +919,21 @@ def _remove_unclaimed_dataset_folders(engine: Engine, storage_paths: list[str]) 
     """Remove the folders a dataset move wrote but did not commit, and take them off ``storage_paths``.
 
     A commit that raised may still have gone through, so a folder that a dataset points at is kept.
+    Alembic runs every revision in one transaction, so a failed upgrade from before the storage
+    columns rolls the ``storage_path`` column back too; then no dataset can point at a folder.
     When the database cannot be asked, every folder stays on the list for the next attempt.
     """
     if not storage_paths:
         return
     try:
         with Session(engine) as session:
-            claimed = set(
-                session.exec(select(DataSet.storage_path).where(col(DataSet.storage_path).in_(storage_paths))).all()
+            columns = {column["name"] for column in sqlalchemy.inspect(session.connection()).get_columns("dataset")}
+            claimed = (
+                set(
+                    session.exec(select(DataSet.storage_path).where(col(DataSet.storage_path).in_(storage_paths))).all()
+                )
+                if "storage_path" in columns
+                else set()
             )
     except sqlalchemy.exc.SQLAlchemyError:
         logger.warning("Could not check the dataset folders of a move that failed; checking again on retry")
