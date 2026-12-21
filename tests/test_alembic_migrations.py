@@ -805,9 +805,6 @@ def test_signal_rename_is_skipped_when_the_new_tables_hold_data(engine, legacy_s
     from chap_core.database.signal_tables import SignalPolicy
 
     cfg, _, _ = legacy_signal_database
-    with engine.begin() as conn:
-        for name in ("prediction", "predictionsetup"):
-            conn.execute(sa.text(f"ALTER TABLE {name} ADD COLUMN signal_policy_id INTEGER"))
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
         session.add(SignalPolicy(name="written by a build of the new release"))
@@ -817,8 +814,55 @@ def test_signal_rename_is_skipped_when_the_new_tables_hold_data(engine, legacy_s
     with engine.connect() as conn:
         assert conn.execute(sa.text("SELECT count(*) FROM alertpolicy")).scalar_one() > 0
         assert conn.execute(sa.text("SELECT count(*) FROM signalpolicy")).scalar_one() == 1
+        for name in ("prediction", "predictionsetup"):
+            assert conn.execute(sa.text(f"SELECT signal_policy_id FROM {name}")).scalars().all() == [None]
+    for name in ("prediction", "predictionsetup"):
+        assert any(fk["referred_table"] == "signalpolicy" for fk in sa.inspect(engine).get_foreign_keys(name))
     command.downgrade(cfg, "c7d8e9f0a1b2")
     assert "alertpolicy" in sa.inspect(engine).get_table_names()
+
+
+def _start_older_release(conn, store_a_policy: bool) -> None:
+    """What an older release's startup makes on the renamed schema: empty alert tables, under their old index names."""
+    conn.execute(sa.text("CREATE TABLE alertpolicy (id SERIAL PRIMARY KEY, name VARCHAR NOT NULL)"))
+    conn.execute(
+        sa.text(
+            "CREATE TABLE alert (id SERIAL PRIMARY KEY, "
+            "alert_policy_id INTEGER NOT NULL REFERENCES alertpolicy (id), prediction_id INTEGER, "
+            "org_unit VARCHAR NOT NULL, time_period VARCHAR NOT NULL, approved VARCHAR NOT NULL, "
+            "CONSTRAINT uq_alert_prediction_org_unit_period UNIQUE (prediction_id, org_unit, time_period))"
+        )
+    )
+    conn.execute(sa.text("CREATE INDEX ix_alert_alert_policy_id ON alert (alert_policy_id)"))
+    conn.execute(sa.text("CREATE INDEX ix_alert_approved ON alert (approved)"))
+    if store_a_policy:
+        conn.execute(sa.text("INSERT INTO alertpolicy (name) VALUES ('stored by the older release')"))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("older_release_stored_rows", [False, True])
+def test_signal_rename_reverses_after_an_older_release_started_first(
+    engine, legacy_signal_database, older_release_stored_rows
+):
+    """Rolling the image back before downgrading leaves alert tables the downgrade has to replace."""
+    from alembic import command
+
+    cfg, _, _ = legacy_signal_database
+    with engine.connect() as conn:
+        legacy_signals = conn.execute(sa.text("SELECT * FROM alert ORDER BY id")).mappings().all()
+        legacy_policies = conn.execute(sa.text("SELECT * FROM alertpolicy ORDER BY id")).mappings().all()
+    command.upgrade(cfg, "head")
+    with engine.begin() as conn:
+        _start_older_release(conn, older_release_stored_rows)
+
+    if older_release_stored_rows:
+        with pytest.raises(RuntimeError, match="older release"):
+            command.downgrade(cfg, "c7d8e9f0a1b2")
+        return
+    command.downgrade(cfg, "c7d8e9f0a1b2")
+    with engine.connect() as conn:
+        assert conn.execute(sa.text("SELECT * FROM alert ORDER BY id")).mappings().all() == legacy_signals
+        assert conn.execute(sa.text("SELECT * FROM alertpolicy ORDER BY id")).mappings().all() == legacy_policies
 
 
 def _start_up(engine, monkeypatch, caplog):

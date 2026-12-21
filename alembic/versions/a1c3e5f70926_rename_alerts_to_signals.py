@@ -51,6 +51,42 @@ def rename_signal_indexes(
     )
 
 
+def add_policy_columns() -> None:
+    # Without the rename nothing else adds these on a database Alembic manages, and
+    # every query on predictions and prediction setups would fail.
+    for table_name in ("prediction", "predictionsetup"):
+        if not has_column(table_name, "signal_policy_id"):
+            op.add_column(
+                table_name,
+                sa.Column(
+                    "signal_policy_id",
+                    sa.Integer(),
+                    sa.ForeignKey("signalpolicy.id", ondelete="RESTRICT"),
+                    nullable=True,
+                ),
+            )
+
+
+def drop_tables_from_older_release() -> None:
+    """Drop the alert tables an older release created on starting before this was downgraded.
+
+    Its startup makes them empty. If they hold rows, that release has stored alerts the
+    renamed tables lack, and they need merging by hand before the downgrade can run.
+    """
+    conn = op.get_bind()
+    present = [name for name in ("alert", "alertpolicy") if has_table(name)]
+    for table_name in present:
+        table = sa.table(table_name, sa.column("id"))
+        if conn.execute(sa.select(table.c.id).limit(1)).first() is not None:
+            raise RuntimeError(
+                f"Cannot downgrade: {table_name} holds rows written by an older release. "
+                "Merge them into signal and signalpolicy by hand, then drop alert and alertpolicy."
+            )
+    # alert refers to alertpolicy, so it goes first.
+    for table_name in present:
+        op.drop_table(table_name)
+
+
 def upgrade() -> None:
     if not has_table("alertpolicy"):
         return
@@ -65,8 +101,9 @@ def upgrade() -> None:
                 # Failing here would stop startup. Both sets of rows are kept; the old ones need merging by hand.
                 logger.warning(
                     f"Not renaming the alert tables: {table_name} already contains data. "
-                    "The rows in alert and alertpolicy are kept but not used."
+                    "The rows in alert and alertpolicy, and the alert_policy_id links, are kept but not used."
                 )
+                add_policy_columns()
                 return
     for table_name in ("prediction", "predictionsetup"):
         constraint = foreign_key_name(table_name, "signalpolicy")
@@ -94,9 +131,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    if has_table("alertpolicy"):
+    if has_column("prediction", "alert_policy_id"):
         # The upgrade skipped the rename, so the old tables are still in place.
         return
+    drop_tables_from_older_release()
     rename_levels("signalpolicy", "alarm_threshold", "exceedance_threshold")
     op.execute(
         "UPDATE signal SET release_status = CASE release_status "
