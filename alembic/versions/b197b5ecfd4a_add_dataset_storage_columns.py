@@ -28,10 +28,14 @@ COLUMNS = ("storage_path", "sha256", "spec_version")
 def upgrade() -> None:
     """Add the columns, empty for existing datasets.
 
-    Startup runs create_all before Alembic, so a column may already exist.
+    Startup runs create_all before Alembic, so a column may already exist. On a database from
+    before Alembic, startup's generic migration adds them and fills them with '', which would mark
+    every dataset as moved; they go back to NULL.
     """
     for column in COLUMNS:
-        if not has_column("dataset", column):
+        if has_column("dataset", column):
+            op.execute(sa.text(f"UPDATE dataset SET {column} = NULL WHERE {column} = ''"))  # noqa: S608 — names from COLUMNS
+        else:
             op.add_column("dataset", sa.Column(column, sa.String(), nullable=True))
 
 

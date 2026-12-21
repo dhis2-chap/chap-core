@@ -926,6 +926,38 @@ def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monke
         conn.execute(sa.text("DELETE FROM dataset"))
 
 
+@pytest.mark.slow
+def test_startup_moves_the_datasets_of_a_database_from_before_alembic(engine, monkeypatch, caplog):
+    """The generic migration fills the new text columns with '', which must not count as moved."""
+    from chap_core.database import dataset_store
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as conn:
+        for column in ("storage_path", "sha256", "spec_version"):
+            conn.execute(sa.text(f"ALTER TABLE dataset DROP COLUMN {column}"))
+        conn.execute(sa.text("INSERT INTO dataset (id, name, covariates) VALUES (41, 'old', '[\"disease_cases\"]')"))
+        conn.execute(
+            sa.text(
+                "INSERT INTO observation (dataset_id, org_unit, period, feature_name, value) "
+                "VALUES (41, 'A', '202401', 'disease_cases', 1)"
+            )
+        )
+
+    _start_up(engine, monkeypatch, caplog)
+
+    with engine.connect() as conn:
+        storage_path = conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one()
+        assert conn.execute(sa.text("SELECT count(*) FROM observation")).scalar_one() == 0
+    assert storage_path
+    assert dataset_store.observations_file(storage_path).is_file()
+    # The module shares its database; later tests start Chap with another data directory.
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM dataset"))
+
+
 def test_the_database_counts_as_migrated_at_the_newest_revision_or_a_newer_one(engine, postgres_container):
     from alembic import command
 
