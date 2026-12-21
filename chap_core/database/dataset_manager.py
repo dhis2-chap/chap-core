@@ -51,13 +51,36 @@ def period_type_of(period: TimePeriod) -> str:
     raise ValueError(f"Unsupported period type: {type(period).__name__}")
 
 
-def _stored_path(dataset_id: int, storage_path: str | None) -> str:
-    """A dataset's ``storage_path``; every dataset has one once Chap has started."""
+class DataSetFilesMissingError(FileNotFoundError):
+    """Raised when reading a stored dataset whose observations file is not in the data directory.
+
+    The dataset's row is there but its folder is not: removed outside Chap, or not restored with
+    the database. Restoring the folder makes the dataset readable again; deleting the dataset works too.
+    """
+
+    def __init__(self, dataset_id: int, storage_path: str):
+        super().__init__(
+            f"The files of dataset {dataset_id} are missing from the data directory ({storage_path}). "
+            "Restore its folder from a backup, or delete the dataset."
+        )
+        self.dataset_id = dataset_id
+        self.storage_path = storage_path
+
+
+def _observations_path(dataset_id: int, storage_path: str | None) -> Path:
+    """A stored dataset's observations file; every dataset has one once Chap has started.
+
+    Raises:
+        DataSetFilesMissingError: the file is not there.
+    """
     if not storage_path:
         raise RuntimeError(
             f"Dataset {dataset_id} is still stored as observation rows; Chap moves it to files at startup"
         )
-    return storage_path
+    path = dataset_store.observations_file(storage_path)
+    if not path.is_file():
+        raise DataSetFilesMissingError(dataset_id, storage_path)
+    return path
 
 
 class DataSetInUseError(Exception):
@@ -162,11 +185,15 @@ class DataSetManager(DbManager[DataSet]):
         return dataset.id
 
     def _observations_file(self, dataset_id: int) -> Path | None:
-        """The observations file of a dataset, or ``None`` for an unknown dataset."""
+        """The observations file of a dataset, or ``None`` for an unknown dataset.
+
+        Raises:
+            DataSetFilesMissingError: the dataset is known but its file is missing.
+        """
         found = self.session.exec(select(DataSet.id, DataSet.storage_path).where(DataSet.id == dataset_id)).first()
         if found is None:
             return None
-        return dataset_store.observations_file(_stored_path(dataset_id, found[1]))
+        return _observations_path(dataset_id, found[1])
 
     def observations(
         self,
@@ -274,7 +301,7 @@ class DataSetManager(DbManager[DataSet]):
                 field_names = [name for name in field_names if name in requested]
             dataclass = create_tsdataclass(field_names)
         wide = dataset_file_reader.read_wide(
-            dataset_store.observations_file(_stored_path(dataset_id, dataset.storage_path)),
+            _observations_path(dataset_id, dataset.storage_path),
             period_range=period_range,
             org_units=org_units,
             feature_names=feature_names,

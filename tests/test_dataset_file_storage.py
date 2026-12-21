@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 
 from chap_core.database import dataset_store
 from chap_core.database.database import check_dataset_folders
-from chap_core.database.dataset_manager import DataSetManager
+from chap_core.database.dataset_manager import DataSetFilesMissingError, DataSetManager
 from chap_core.database.dataset_tables import DataSet, DataSetCreateInfo, Observation
 from chap_core.file_io.dataset_files import SPEC_VERSION
 from chap_core.rest_api.app import app
@@ -244,6 +244,46 @@ def test_dataset_endpoints_answer_the_same_for_a_moved_dataset(
             body_moved.pop(key, None)
             body_files.pop(key, None)
     assert body_files == body_moved
+
+
+def test_reading_a_dataset_whose_folder_is_missing_names_the_dataset(engine, health_population_data):
+    dataset_id = _save(engine, health_population_data, "lost")
+    with Session(engine) as session:
+        manager = DataSetManager(session)
+        storage_path = _storage_path(manager, dataset_id)
+        dataset_store.remove_dataset_folder(storage_path)
+        for read in (manager.observations, manager.to_dataset, manager.missing_value_counts):
+            with pytest.raises(DataSetFilesMissingError, match=f"files of dataset {dataset_id} are missing") as error:
+                read(dataset_id)
+            assert error.value.storage_path == storage_path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/crud/datasets/{id}",
+        "/v1/crud/datasets/{id}/df",
+        "/v1/crud/datasets/{id}/csv",
+        "/v1/crud/datasets/{id}/files",
+        "/v1/analytics/actual-cases/{id}?isDatasetId=true",
+    ],
+)
+def test_dataset_endpoints_answer_410_when_the_folder_is_missing(file_engine, health_population_data, path):
+    dataset_id = _save(file_engine, health_population_data, "lost")
+    with Session(file_engine) as session:
+        dataset_store.remove_dataset_folder(_storage_path(DataSetManager(session), dataset_id))
+
+    def get_test_session():
+        with Session(file_engine) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = get_test_session
+    try:
+        response = TestClient(app).get(path.format(id=dataset_id))
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 410, response.text
+    assert response.json()["detail"].startswith(f"The files of dataset {dataset_id} are missing on the server.")
 
 
 def test_the_write_check_creates_the_datasets_folder_and_leaves_it_empty(dataset_file_storage):

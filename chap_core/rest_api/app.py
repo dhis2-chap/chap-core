@@ -17,6 +17,7 @@ from chap_core import __version__ as chap_core_version
 from chap_core.auth.context import PrincipalLogFilter
 from chap_core.auth.tokens import get_authentication
 from chap_core.database.database import DB_POOL_CONNECTIONS
+from chap_core.database.dataset_manager import DataSetFilesMissingError
 from chap_core.rest_api.auth import ChapTokenBackend, on_authentication_error, warn_on_weak_token
 from chap_core.rest_api.authorization import (
     Refusal,
@@ -118,6 +119,20 @@ async def global_exception_handler(request: Request, exc: Exception):
         exc_info=(type(exc), exc, exc.__traceback__),
     )
     return JSONResponse(status_code=500, content={"detail": "Internal server error", "trace_id": trace_id})
+
+
+@app.exception_handler(DataSetFilesMissingError)
+async def dataset_files_missing_handler(request: Request, exc: Exception):
+    """410: the dataset exists but its files are gone, so it cannot be read until they are restored."""
+    assert isinstance(exc, DataSetFilesMissingError)
+    logger.error(f"{request.method} {request.url.path}: {exc}")
+    return JSONResponse(
+        status_code=410,
+        content={
+            "detail": f"The files of dataset {exc.dataset_id} are missing on the server. "
+            "An administrator can restore them from a backup, or the dataset can be deleted."
+        },
+    )
 
 
 app.include_router(common_router)
