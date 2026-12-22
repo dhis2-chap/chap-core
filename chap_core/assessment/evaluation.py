@@ -144,7 +144,7 @@ def _flat_forecasts_to_dataarray(forecasts_df: pd.DataFrame) -> xr.DataArray:
 
     location = forecasts_df["location"].astype(str).to_numpy()
     sample = forecasts_df["sample"].astype(np.int64).to_numpy()
-    axes = [pd.Index(np.unique(column)) for column in (location, split, horizon, sample)]
+    axes: list[pd.Index] = [pd.Index(np.unique(column)) for column in (location, split, horizon, sample)]
     values = np.full(tuple(len(a) for a in axes), np.nan)
     codes = tuple(
         a.get_indexer(pd.Index(column)) for a, column in zip(axes, (location, split, horizon, sample), strict=True)
