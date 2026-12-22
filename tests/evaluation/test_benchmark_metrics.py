@@ -1,9 +1,11 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import xarray as xr
 
 from chap_core.assessment.benchmark_metrics import BenchmarkMetrics
-from chap_core.assessment.benchmark_results import BenchmarkResults
+from chap_core.assessment.benchmark_results import BenchmarkEntry, BenchmarkResults
 from chap_core.assessment.metrics.mae import MAEMetric
 from chap_core.assessment.metrics.org_unit_ranking import OrgUnitRankingMetric
 from chap_core.time_period import TimePeriod
@@ -73,6 +75,33 @@ def test_cut_masks_the_targets_not_known_at_the_cutoff(metrics):
 def test_truth_gives_the_metric_of_the_truth_results(results, metrics):
     truth = metrics.truth("2023-07", n_splits=3)
 
+    assert truth.split_periods() == _months("2023-06", "2023-07", "2023-08")
+    xr.testing.assert_identical(
+        truth.data, BenchmarkMetrics.from_results(results.truth("2023-07", 3), MAEMetric()).data
+    )
+
+
+def _without_observations(results, periods):
+    """The results with no observation in the given target periods."""
+
+    def entry(original):
+        cells = original.cells()
+        observed = np.where(cells.keys.time_period.isin(periods), np.nan, cells.observed)
+        return BenchmarkEntry(
+            original.model, original.reference, lambda: replace(cells, observed=observed), original.is_baseline
+        )
+
+    return BenchmarkResults(results.params, [entry(e) for e in results.entries])
+
+
+def test_a_split_period_without_observations_is_kept(results):
+    # The split from 2023-07 forecast 2023-08 and 2023-09, so none of its cells have an observation.
+    results = _without_observations(results, _months("2023-08", "2023-09"))
+    metrics = BenchmarkMetrics.from_results(results, MAEMetric())
+
+    assert metrics.split_periods() == results.split_periods()
+    assert metrics.data.sel(split_period=_months("2023-07")).isnull().all()
+    truth = metrics.truth("2023-07", n_splits=3)
     assert truth.split_periods() == _months("2023-06", "2023-07", "2023-08")
     xr.testing.assert_identical(
         truth.data, BenchmarkMetrics.from_results(results.truth("2023-07", 3), MAEMetric()).data

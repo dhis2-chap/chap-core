@@ -33,6 +33,7 @@ from chap_core.assessment.benchmark_results import (
     period_offsets,
 )
 from chap_core.assessment.flat_representations import DataDimension, origin_periods
+from chap_core.assessment.forecast_cells import CELL_KEYS
 from chap_core.assessment.metrics import get_metric
 from chap_core.time_period import TimePeriod
 
@@ -207,8 +208,10 @@ def _not_saved(model: str) -> Callable[[], ForecastCells]:
 
 
 def _detailed(metric: Metric, entry: BenchmarkEntry) -> pd.DataFrame:
-    """The metric of each observed cell of ``entry``, keyed by location, split period and horizon distance."""
-    table = metric.compute_detailed_from_cells(entry.cells())
+    """The metric of each cell of ``entry``, by location, split period and horizon distance. NaN without an observation."""
+    cells = entry.cells()
+    # The metric only has the observed cells. Keep the others, so that the split periods are those of the results.
+    table = cells.keys.merge(metric.compute_detailed_from_cells(cells), on=CELL_KEYS, how="left")
     table = table.assign(time_period=[TimePeriod.parse(str(p)).id for p in table["time_period"]])
     return pd.DataFrame(
         {
