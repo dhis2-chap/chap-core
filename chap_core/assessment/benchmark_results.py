@@ -112,8 +112,8 @@ class BenchmarkResults:
         Raises:
             ValueError: if the models were not retrained at every split
         """
-        self._check_retrained_at_every_split()
-        return self._subset(lambda cells: _offsets(cells.keys.time_period, cutoff) < 0)
+        check_retrained_at_every_split(self.params)
+        return self._subset(lambda cells: period_offsets(cells.keys.time_period, cutoff) < 0)
 
     def truth(self, cutoff: str, n_splits: int) -> BenchmarkResults:
         """
@@ -124,13 +124,8 @@ class BenchmarkResults:
             ValueError: if the models were not retrained at every split, or fewer than ``n_splits``
                 split periods follow the cutoff
         """
-        self._check_retrained_at_every_split()
-        split_periods = self.split_periods()
-        offsets = _offsets(split_periods, cutoff)
-        following = {p for p, offset in zip(split_periods, offsets, strict=True) if offset >= -1}
-        if len(following) < n_splits:
-            raise ValueError(f"Only {len(following)} split periods follow {cutoff}, not {n_splits}")
-        selected = set(sorted(following, key=TimePeriod.parse)[:n_splits])
+        check_retrained_at_every_split(self.params)
+        selected = set(following_split_periods(self.split_periods(), cutoff, n_splits))
         return self._subset(lambda cells: origin_periods(cells.keys).isin(selected).to_numpy())
 
     def _subset(self, keep: Callable[[ForecastCells], np.ndarray]) -> BenchmarkResults:
@@ -143,15 +138,31 @@ class BenchmarkResults:
 
         return BenchmarkResults(self.params, [entry(e) for e in self.entries])
 
-    def _check_retrained_at_every_split(self) -> None:
-        if self.params.n_retrain != self.params.n_splits:
-            raise ValueError(
-                f"The models were trained {self.params.n_retrain} times over {self.params.n_splits} splits. They must "
-                "be retrained at every split (n_retrain == n_splits) for their forecasts to be the ones they would "
-                "make in deployment."
-            )
+
+def check_retrained_at_every_split(params: BacktestParams) -> None:
+    """Raise ValueError unless the models were retrained at every split, as ``cut`` and ``truth`` need."""
+    if params.n_retrain != params.n_splits:
+        raise ValueError(
+            f"The models were trained {params.n_retrain} times over {params.n_splits} splits. They must "
+            "be retrained at every split (n_retrain == n_splits) for their forecasts to be the ones they would "
+            "make in deployment."
+        )
 
 
-def _offsets(periods: Iterable[str], reference: str) -> np.ndarray:
+def following_split_periods(split_periods: Iterable[str], cutoff: str, n_splits: int) -> list[str]:
+    """
+    The first ``n_splits`` of ``split_periods`` from the last period before ``cutoff`` on, in order.
+
+    Raises:
+        ValueError: if fewer than ``n_splits`` of them follow the cutoff
+    """
+    periods = list(split_periods)
+    following = [p for p, offset in zip(periods, period_offsets(periods, cutoff), strict=True) if offset >= -1]
+    if len(following) < n_splits:
+        raise ValueError(f"Only {len(following)} split periods follow {cutoff}, not {n_splits}")
+    return sorted(following, key=TimePeriod.parse)[:n_splits]
+
+
+def period_offsets(periods: Iterable[str], reference: str) -> np.ndarray:
     """How many periods each period is after ``reference`` (negative before it)."""
     return np.array([horizon_diff(str(p), reference) - 1 for p in periods], dtype=np.int64)
