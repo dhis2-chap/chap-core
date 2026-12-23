@@ -27,6 +27,13 @@ def test_a_custom_tier_can_include_another_custom_tier():
     assert resolved["curator"] == {Permission.READ_MODELS, Permission.WRITE_MODELS}
 
 
+def test_a_custom_tier_can_name_a_permission_by_its_name_before_a_rename(caplog):
+    resolved = resolve_tiers(tiers(reviewer={"permissions": ["read:alerts", "approve:alerts"]}))
+
+    assert resolved["reviewer"] == {Permission.READ_SIGNALS, Permission.APPROVE_SIGNALS}
+    assert "approve:alerts is now called approve:signals" in caplog.text
+
+
 @pytest.mark.parametrize(
     ("definitions", "message"),
     [
