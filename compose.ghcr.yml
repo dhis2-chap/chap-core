@@ -69,9 +69,54 @@ services:
       postgres:
         condition: service_healthy
 
+  # Runs once before the worker. A named volume keeps the owner it got from the image that first
+  # used it, so volumes from a worker image with another uid are not writable for this one.
+  worker-init:
+    restart: "no"
+    image: ghcr.io/dhis2-chap/chap-worker:${CHAP_IMAGE_TAG:-latest}
+    platform: linux/amd64
+    command:
+      - sh
+      - -c
+      - |
+        for dir in /data/*/; do
+          [ "$$(stat -c %u:%g "$$dir")" = "$$(id -u chap):$$(id -g chap)" ] && continue
+          echo "giving $$dir to the chap user"
+          # Contents first, so an interrupted run is found again by the check above
+          find "$$dir" -xdev -depth -exec chown -h chap:chap {} + || echo "could not change the owner of $$dir"
+        done
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+    user: root
+    volumes:
+      - type: volume
+        source: runs
+        target: /data/runs
+      - type: volume
+        source: renv
+        target: /data/renv
+      - type: volume
+        source: uv
+        target: /data/uv
+      - type: volume
+        source: logs
+        target: /data/logs
+      - type: volume
+        source: pytensor
+        target: /data/pytensor
+
   worker:
     restart: unless-stopped
     depends_on:
+      worker-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:

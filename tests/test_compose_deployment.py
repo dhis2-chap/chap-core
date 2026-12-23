@@ -15,6 +15,9 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Test and integration compose files are excluded: a restart policy there would hang CI.
 DEPLOYMENT_COMPOSE_FILES = ["compose.yml", "compose.ghcr.yml", "compose.ewars.yml"]
 
+# These do one task and end, so a restart policy would run them again and again.
+ONE_SHOT_SERVICES = {"worker-init"}
+
 IMAGE_TO_DOCKERFILE = {
     "ghcr.io/dhis2-chap/chap-core": "Dockerfile",
     "ghcr.io/dhis2-chap/chap-worker": "Dockerfile.worker",
@@ -73,6 +76,9 @@ def _all_services():
     ids=[f"{f}:{name}" for f, name, _ in _all_services()],
 )
 def test_deployed_service_restarts_unattended(compose_file, service_name, service):
+    if service_name in ONE_SHOT_SERVICES:
+        assert service.get("restart") == "no"
+        return
     assert service.get("restart") == "unless-stopped", (
         f"{compose_file}: service '{service_name}' has no restart policy, so it will not come back after a host reboot"
     )
@@ -193,6 +199,20 @@ def test_base_compose_keeps_broker_and_database_off_default_network(compose_file
         assert services[name].get("networks") == ["default", BACKEND_NETWORK], (
             f"{compose_file}: '{name}' must join both networks to serve model services and reach the broker"
         )
+
+
+@pytest.mark.parametrize("compose_file", BASE_COMPOSE_FILES)
+def test_worker_volumes_get_the_right_owner_before_the_worker_starts(compose_file):
+    """The uid of the worker image has changed between releases, and a named volume keeps its first owner."""
+    services = _services(compose_file)
+    worker, init = services["worker"], services["worker-init"]
+    assert worker["depends_on"]["worker-init"] == {"condition": "service_completed_successfully"}
+    assert init["volumes"] == [v for v in worker["volumes"] if v["type"] == "volume"], (
+        f"{compose_file}: 'worker-init' must mount every named volume of the worker, or the worker "
+        f"cannot write to the missing one after its uid changes"
+    )
+    for source in ("image", "build"):
+        assert init.get(source) == worker.get(source), f"{compose_file}: both must have the same chap user"
 
 
 @pytest.mark.parametrize("compose_file", MODEL_OVERLAY_FILES + ["compose.override.yml.example"])
