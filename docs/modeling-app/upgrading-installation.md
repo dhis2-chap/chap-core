@@ -81,6 +81,9 @@ For latest release go to: [https://github.com/dhis2-chap/chap-core/releases](htt
 !!! note "New in v1.2.0: Runs volume target changed"
     In version 1.2.0, the runs volume target moved from `/app/runs` to `/data/runs`, controlled by the new `CHAP_RUNS_DIR` environment variable set in `compose.yml`. Existing runs data stored in the Docker volume will be automatically available at the new path since Docker volumes are path-independent, so no manual migration is needed.
 
+!!! note "The worker's user changed in v2.10.0"
+    The worker image runs as uid 1000 from v2.10.0, and ran as 1002 before. Volumes from an earlier version still belong to 1002, so with the compose file of v2.10.0 every job fails with `Permission denied: '/data/logs/...'`. Later compose files have a `worker-init` service that gives the volumes to the right user before the worker starts. The fix is in the compose file and not in the image: if you run `compose.ghcr.yml` without a checkout, download the new file too. Pulling a newer image alone does not repair the volumes.
+
 !!! note "Service registration key"
     Compose now passes `SERVICEKIT_REGISTRATION_KEY` from `.env` to Chap, so a key already in `.env` is enforced after the upgrade. Model services installed with `chap-admin` already send it. A model service you added by hand needs `SERVICEKIT_REGISTRATION_KEY: ${SERVICEKIT_REGISTRATION_KEY:-}` in its `environment`, or Chap refuses to register it. If `.env` has no key, add one so the service registry is not open:
 

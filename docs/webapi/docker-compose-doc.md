@@ -23,6 +23,7 @@ This is a short example for how to setup Chap-core locally as a service using do
 
    - `redis` for receiving and queueing job requests
    - `worker` for executing the incoming work requests from queue
+   - `worker-init`, which gives the worker's volumes to the user the worker runs as, and then stops
    - `chap` containing the main functionality and the rest-api
    - `postgres` for storing chap-related data
 
