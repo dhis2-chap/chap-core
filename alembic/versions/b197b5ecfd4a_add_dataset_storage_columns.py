@@ -5,7 +5,7 @@ Point a dataset at its files when it is stored as Parquet files instead of obser
 Existing datasets keep empty columns and stay stored as rows until they are moved to files.
 
 Revision ID: b197b5ecfd4a
-Revises: c7d8e9f0a1b2
+Revises: a1c3e5f70926
 Create Date: 2026-12-08
 
 """
@@ -18,7 +18,7 @@ from alembic import op
 from chap_core.database.migration_helpers import has_column
 
 revision: str = "b197b5ecfd4a"
-down_revision: str | Sequence[str] | None = "c7d8e9f0a1b2"
+down_revision: str | Sequence[str] | None = "a1c3e5f70926"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

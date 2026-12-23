@@ -579,13 +579,13 @@ def make_row_df():
 @pytest.fixture
 def level_response_actions():
     return {
-        "monitor": "Review surveillance data.\nCheck reporting completeness.",
-        "action": "Notify the response team and investigate.",
+        "level_1": "Review surveillance data.\nCheck reporting completeness.",
+        "level_2": "Notify the response team and investigate.",
     }
 
 
 @pytest.fixture
-def alert_prediction():
+def signal_prediction():
     """Stored forecast with two years of 10/20 cases: median 15 for each month."""
     import datetime
 
@@ -593,7 +593,7 @@ def alert_prediction():
     from sqlmodel import Session
 
     from chap_core.assessment.thresholds.params import PercentileParams
-    from chap_core.database.alert_tables import AlertLevel, AlertPolicy
+    from chap_core.database.signal_tables import SignalLevel, SignalPolicy
     from chap_core.database.database import SessionWrapper
     from chap_core.database.model_template_seed import seed_builtin_models
     from chap_core.database.dataset_tables import DataSet, Observation
@@ -614,9 +614,9 @@ def alert_prediction():
 
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        template = ModelTemplateDB(name="alert-model", version="1")
+        template = ModelTemplateDB(name="signal-model", version="1")
         dataset = DataSet(
-            name="alert-history",
+            name="signal-history",
             covariates=["disease_cases"],
             observations=[
                 Observation(period=f"{year}-{month:02d}", org_unit=location, value=value, feature_name="disease_cases")
@@ -625,26 +625,26 @@ def alert_prediction():
                 for month in range(1, 13)
             ],
         )
-        policy = AlertPolicy(
-            name="alert-policy",
+        policy = SignalPolicy(
+            name="signal-policy",
             levels=[
-                AlertLevel(
-                    name="monitor",
+                SignalLevel(
+                    name="level_1",
                     output_code="1",
                     threshold_params=PercentileParams(type="percentile", quantile=0.5),
-                    exceedance_threshold=0.5,
+                    alarm_threshold=0.5,
                 ),
-                AlertLevel(
-                    name="action",
+                SignalLevel(
+                    name="level_2",
                     output_code="2",
                     threshold_params=PercentileParams(type="percentile", quantile=1.0),
-                    exceedance_threshold=0.75,
+                    alarm_threshold=0.75,
                 ),
             ],
         )
         session.add_all([template, dataset, policy])
         session.flush()
-        model = ConfiguredModelDB(name="alert-model", model_template_id=template.id)
+        model = ConfiguredModelDB(name="signal-model", model_template_id=template.id)
         session.add(model)
         session.flush()
         backtest = Backtest(
@@ -656,16 +656,16 @@ def alert_prediction():
         session.add(backtest)
         session.flush()
         setup = PredictionSetup(
-            name="alert-setup", backtest_id=backtest.id, configured_model_id=model.id, alert_policy=policy
+            name="signal-setup", backtest_id=backtest.id, configured_model_id=model.id, signal_policy=policy
         )
         prediction = Prediction(
             dataset_id=dataset.id,
             model_id=model.name,
             model_db_id=model.id,
             prediction_setup=setup,
-            alert_policy_id=policy.id,
+            signal_policy_id=policy.id,
             n_periods=2,
-            name="alert-prediction",
+            name="signal-prediction",
             created=datetime.datetime.now(),
             forecasts=[
                 PredictionSamplesEntry(org_unit="A", period="2024-01", values=[15.0, 16.0]),
@@ -691,7 +691,7 @@ def french_catalog(tmp_path, monkeypatch):
 
     messages = {
         "Sensitivity": "Sensibilité",
-        "Share of outbreaks that were alerted: TP / (TP + FN).": "Part des épidémies ayant déclenché une alerte : TP / (TP + FN).",
+        "Share of outbreaks that were signaled: TP / (TP + FN).": "Part des épidémies ayant déclenché une alerte : TP / (TP + FN).",
         "Global median": "Médiane globale",
         "Baseline that uses all observed values for the same location as forecast samples for every period, without smoothing or model fitting.": "Modèle de référence utilisant les observations du même lieu, sans ajustement.",
         "Evaluation Plot": "Graphique d'évaluation",
@@ -716,3 +716,60 @@ def french_catalog(tmp_path, monkeypatch):
     i18n.load_translations.cache_clear()
     yield messages
     i18n.load_translations.cache_clear()
+
+
+@pytest.fixture
+def legacy_signal_database(engine, signal_prediction):
+    """A pre-rename PostgreSQL database with all release states and linked forecasts."""
+    from alembic import command
+    from alembic.config import Config
+    import sqlalchemy as sa
+
+    from chap_core.database.signal_tables import Signal, SignalReleaseStatus
+
+    source, prediction = signal_prediction
+    policy = prediction.signal_policy
+    # These are user-defined names in old deployments and must not be rewritten.
+    policy.levels = [
+        level.model_copy(update={"name": name})
+        for level, name in zip(policy.levels, ["monitor", "action"], strict=True)
+    ]
+    source.add(policy)
+    for forecast, status in zip(prediction.forecasts, SignalReleaseStatus, strict=True):
+        source.add(
+            Signal(
+                signal_policy_id=policy.id,
+                prediction_id=prediction.id,
+                org_unit=forecast.org_unit,
+                time_period=forecast.period,
+                level=policy.levels[-1].name,
+                created=prediction.created,
+                release_status=status,
+                reviewed_by=None if status is SignalReleaseStatus.PENDING else "reviewer",
+                reviewed_at=None if status is SignalReleaseStatus.PENDING else prediction.created,
+            )
+        )
+    source.commit()
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as conn:
+        for table in SQLModel.metadata.sorted_tables:
+            rows = source.execute(sa.select(table)).mappings().all()
+            if rows:
+                conn.execute(table.insert(), [dict(row) for row in rows])
+    tables = [SQLModel.metadata.tables[name] for name in ("signal", "signalpolicy", "prediction", "predictionsetup")]
+    with engine.connect() as conn:
+        expected = {
+            table.name: conn.execute(sa.select(table).order_by(table.c.id)).mappings().all() for table in tables
+        }
+    cfg = Config(str(Path(__file__).parent.parent / "alembic.ini"))
+    cfg.attributes["connection"] = engine
+    command.stamp(cfg, "head")
+    # The dataset only comes along for the ride, and the move to files refuses a downgrade while one is stored.
+    with engine.begin() as conn:
+        conn.execute(sa.text("UPDATE dataset SET storage_path = NULL"))
+    command.downgrade(cfg, "c7d8e9f0a1b2")
+    return cfg, tables, expected

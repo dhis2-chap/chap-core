@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 
 from chap_core.auth.config import NAME_PATTERN, TierConfig
-from chap_core.auth.permissions import ADMIN, BUILTIN_TIERS, Permission
+from chap_core.auth.permissions import ADMIN, BUILTIN_TIERS, RENAMED_PERMISSIONS, Permission, permission_named
 from chap_core.auth.principal import ANONYMOUS, Principal
 from chap_core.settings import ChapSettings, get_settings
 
@@ -119,7 +119,14 @@ def resolve_tiers(custom: dict[str, TierConfig]) -> dict[str, frozenset[Permissi
         for permission in tier.permissions:
             if "*" in permission:
                 raise AuthenticationConfigError(f"{where}: wildcards are not allowed ({permission})")
-            if permission not in known:
+            if permission in RENAMED_PERMISSIONS:
+                logger.warning(
+                    "%s: %s is now called %s; the old name is deprecated",
+                    where,
+                    permission,
+                    RENAMED_PERMISSIONS[permission],
+                )
+            elif permission not in known:
                 raise AuthenticationConfigError(f"{where}: unknown permission {permission}")
         for included in tier.includes:
             if included not in BUILTIN_TIERS and included not in custom:
@@ -134,7 +141,7 @@ def resolve_tiers(custom: dict[str, TierConfig]) -> dict[str, frozenset[Permissi
             cycle = " -> ".join((*path[path.index(name) :], name))
             raise AuthenticationConfigError(f"authentication.tiers: includes form a cycle ({cycle})")
         tier = custom[name]
-        permissions = frozenset(Permission(permission) for permission in tier.permissions)
+        permissions = frozenset(permission_named(permission) for permission in tier.permissions)
         for included in tier.includes:
             permissions |= resolve(included, (*path, name))
         resolved[name] = permissions

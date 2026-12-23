@@ -13,6 +13,8 @@ Some names in the code are older than the team's terms, or differ from them. Use
 | `ModelTemplate`, `ModelTemplateDB`, "model template" | Modeling package | The code keeps the earlier name. |
 | `ConfiguredModel`, `ConfiguredModelDB` | Configured model | |
 | `Backtest`, `Evaluation` | Backtest, Evaluation | The terminology separates the two: a backtest is one way to evaluate a model. The code uses both names for the same thing, see below. |
+| `alarm_threshold` on `SignalLevel` | Signal policy | The chance at which a signal level fires: the share of forecast samples above the level's outbreak threshold must be at least this. |
+| `Alert`, `AlertPolicy`, `/v1/crud/alerts`, `alertPolicyId`, `*:alerts` | Signal, Signal policy | Names from before the rename. The REST API and custom tiers still accept them as deprecated aliases (`chap_core/rest_api/v1/routers/legacy_alerts.py`, `RENAMED_PERMISSIONS`). |
 
 ## Names that exist only in the code
 
@@ -42,6 +44,10 @@ Both hold the result of a backtest: forecasts, observations and the parameters o
 - `Evaluation` (`chap_core/assessment/evaluation.py`) is the class the code works with. It holds the result as arrays or wraps a stored `Backtest`: `Evaluation.from_backtest` reads one from the database and `to_backtest` makes the row to store.
 
 The command that runs a backtest from the command line is `chap eval`.
+
+### `SignalReleaseStatus`
+
+Whether a signal may be passed on (`chap_core/database/signal_tables.py`): `pending` waits for review, `released` clears it and `withheld` keeps it back. `reviewed_by` and `reviewed_at` record who decided and when. Releasing a signal does not verify an outbreak. The review queue is `GET /v1/crud/signals?releaseStatus=pending`, and `POST /v1/crud/signals/$set-release-status` records the decision.
 
 ### `split_periods`
 
