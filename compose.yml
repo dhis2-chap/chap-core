@@ -88,6 +88,9 @@ services:
         source: runs
         target: /data/runs
       - type: volume
+        source: datasets
+        target: /data/datasets
+      - type: volume
         source: renv
         target: /data/renv
       - type: volume
