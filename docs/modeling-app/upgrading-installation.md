@@ -27,6 +27,9 @@ docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB
 docker compose run --rm --no-deps -T --entrypoint tar worker -C /data -cf - datasets > datasets_$(date +%Y%m%d_%H%M%S).tar
 ```
 
+!!! warning "If you use chap-devops"
+    Update [chap-devops](https://github.com/dhis2-chap/chap-devops) to v0.131.0 or newer and make a new backup with `chap-devops backup create` before you upgrade Chap. Older versions do not save the dataset files, and do not warn about it.
+
 !!! note "Datasets stored as files"
     From this version, Chap stores every dataset as Parquet files in a new `datasets` volume, which `compose.yml` mounts at `/data/datasets` in the API and the worker.
 
