@@ -68,14 +68,16 @@ class DataSetFilesMissingError(FileNotFoundError):
 
 
 def _observations_path(dataset_id: int, storage_path: str | None) -> Path:
-    """A stored dataset's observations file; every dataset has one once Chap has started.
+    """A stored dataset's observations file.
 
     Raises:
+        RuntimeError: the dataset is not stored as files; see ``DataSetManager.datasets_without_files``.
         DataSetFilesMissingError: the file is not there.
     """
     if not storage_path:
         raise RuntimeError(
-            f"Dataset {dataset_id} is still stored as observation rows; Chap moves it to files at startup"
+            f"Dataset {dataset_id} has no files: an older version of Chap saved it after the upgrade moved the "
+            "datasets to files, or its file location was cleared. Import it again and delete this one."
         )
     path = dataset_store.observations_file(storage_path)
     if not path.is_file():
@@ -367,6 +369,15 @@ class DataSetManager(DbManager[DataSet]):
         """The ``storage_path`` of every dataset stored as files."""
         paths = self.session.exec(select(DataSet.storage_path).where(col(DataSet.storage_path).is_not(None))).all()
         return [path for path in paths if path]
+
+    def datasets_without_files(self) -> list[int]:
+        """The ids of datasets whose row points at no files, so they cannot be read.
+
+        The upgrade moves every dataset to files once. An older worker still running after that saves
+        its datasets as observation rows, which nothing moves.
+        """
+        rows = self.session.exec(select(DataSet.id, DataSet.storage_path).order_by(col(DataSet.id))).all()
+        return [dataset_id for dataset_id, path in rows if dataset_id is not None and not path]
 
     def orphan_dataset_folders(self) -> list[Path]:
         """Dataset folders that no dataset row points at; see ``dataset_store.orphan_folders``."""

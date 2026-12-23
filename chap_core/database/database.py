@@ -1039,12 +1039,20 @@ def create_db_and_tables():
 
 
 def check_dataset_folders(manager: DataSetManager) -> None:
-    """Log the datasets whose folder is missing, and refuse to start when every folder is.
+    """Log the datasets without files or whose folder is missing, and refuse to start when every folder is.
 
     Every folder missing almost always means the data directory is not the one these datasets were
     written to: a relative ``CHAP_DATA`` read from another folder, or a volume that is not mounted.
     Serving then would answer every dataset with an error, so Chap stops instead.
     """
+    without_files = manager.datasets_without_files()
+    if without_files:
+        logger.error(
+            "%d dataset(s) have no files and cannot be read: %s. An older version of Chap saved them after the "
+            "upgrade moved the datasets to files, or their file location was cleared. Import them again and delete these.",
+            len(without_files),
+            ", ".join(map(str, without_files)),
+        )
     stored = manager.stored_paths()
     missing = dataset_store.missing_folders(stored)
     if not missing:

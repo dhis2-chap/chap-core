@@ -362,6 +362,28 @@ def test_startup_logs_a_dataset_whose_folder_is_missing(engine, health_populatio
     assert lost in caplog.text
 
 
+def test_startup_logs_a_dataset_an_older_worker_saved_after_the_move(
+    engine, health_population_data, move_to_rows, caplog
+):
+    kept_id = _save(engine, health_population_data, "kept")
+    late_id = _save(engine, health_population_data, "late")
+    with Session(engine) as session:
+        manager = DataSetManager(session)
+        with caplog.at_level("ERROR"):
+            check_dataset_folders(manager)
+        assert not caplog.records
+        move_to_rows(session, late_id)
+
+        with caplog.at_level("ERROR"):
+            check_dataset_folders(manager)
+
+        assert manager.datasets_without_files() == [late_id]
+        assert f"1 dataset(s) have no files and cannot be read: {late_id}." in caplog.text
+        with pytest.raises(RuntimeError, match=f"Dataset {late_id} has no files.*Import it again"):
+            manager.observations(late_id)
+        assert manager.observations(kept_id)
+
+
 def test_startup_refuses_when_no_dataset_has_its_folder(engine, health_population_data, monkeypatch, tmp_path):
     _save(engine, health_population_data, "elsewhere")
     monkeypatch.setenv("CHAP_DATA", str(tmp_path / "another-data-directory"))
