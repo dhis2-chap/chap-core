@@ -1001,8 +1001,13 @@ def test_upgrading_moves_datasets_stored_as_rows_to_files(engine):
 
 
 @pytest.mark.slow
-def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monkeypatch, caplog):
-    """A retried startup must not leave a full set of dataset folders behind for every failed commit."""
+@pytest.mark.parametrize("failure", ["not_committed", "committed_but_raised", "database_unreachable_after"])
+def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monkeypatch, caplog, failure):
+    """A retried startup must not leave a full set of dataset folders behind for every failed commit.
+
+    It must also keep the folders when the commit went through although it raised, and check again
+    later when the database cannot be asked.
+    """
     from alembic import command
 
     from chap_core.database import dataset_store
@@ -1024,20 +1029,33 @@ def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monke
             )
         )
     commit = sa.engine.Connection.commit
+    connect = sa.engine.Engine.connect
     failed = []
+    unreachable = []
 
     def commit_failing_once_after_the_move(self):
         folders = dataset_store.datasets_dir()
         if not failed and folders.is_dir() and any(folders.iterdir()):
             failed.append(True)
+            if failure == "committed_but_raised":
+                commit(self)
             raise sa.exc.OperationalError("COMMIT", {}, Exception("connection lost"))
         commit(self)
 
-    monkeypatch.setattr(sa.engine.Connection, "commit", commit_failing_once_after_the_move)
+    def connect_failing_once_after_the_commit(self):
+        if failure == "database_unreachable_after" and failed and not unreachable:
+            unreachable.append(True)
+            raise sa.exc.OperationalError("connect", {}, Exception("connection refused"))
+        return connect(self)
 
-    _start_up(engine, monkeypatch, caplog)
+    monkeypatch.setattr(sa.engine.Connection, "commit", commit_failing_once_after_the_move)
+    monkeypatch.setattr(sa.engine.Engine, "connect", connect_failing_once_after_the_commit)
+
+    messages = _start_up(engine, monkeypatch, caplog)
 
     assert failed
+    assert any("checking again on retry" in m for m in messages) is (failure == "database_unreachable_after")
+    assert any("Removed 1 dataset folder" in m for m in messages) is (failure != "committed_but_raised")
     with engine.connect() as conn:
         storage_path = conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one()
     assert list(dataset_store.datasets_dir().iterdir()) == [dataset_store.folder_of(storage_path)]
