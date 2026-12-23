@@ -16,12 +16,16 @@ from chap_core.spatio_temporal_data.converters import observations_to_dataframe,
 EXAMPLE_DATA = Path(__file__).parent.parent / "example_data"
 
 
-@pytest.fixture
-def dataset_id(engine, health_population_data):
+@pytest.fixture(params=["file", "moved"])
+def dataset_id(request, engine, health_population_data, moved_from_rows):
+    """A saved dataset, stored once as files and once as rows then moved to files, as at an upgrade."""
     with Session(engine) as session:
-        return DataSetManager(session).save_dataset(
+        dataset_id = DataSetManager(session).save_dataset(
             DataSetCreateInfo(name="health_population"), health_population_data, None
         )
+        if request.param == "moved":
+            moved_from_rows(session, dataset_id)
+        return dataset_id
 
 
 @pytest.fixture
@@ -32,21 +36,6 @@ def manager(engine):
 
 def test_save_dataset_is_not_created_manually_by_default(manager, dataset_id):
     assert not manager.session.get(DataSet, dataset_id).created_manually
-
-
-def test_save_dataset_stores_every_cell_across_insert_batches(engine, health_population_data, monkeypatch):
-    monkeypatch.setattr(dataset_manager, "OBSERVATION_INSERT_BATCH_SIZE", 7)
-    with Session(engine) as session:
-        manager = DataSetManager(session)
-        dataset_id = manager.save_dataset(DataSetCreateInfo(name="batched"), health_population_data, None)
-        stored = {(o.org_unit, o.period, o.feature_name): o.value for o in manager.observations(dataset_id)}
-    expected = {
-        (location, period.id, field): None if math.isnan(value := float(getattr(data, field)[i])) else value
-        for location, data in health_population_data.items()
-        for i, period in enumerate(data.time_period)
-        for field in ("disease_cases", "population")
-    }
-    assert stored == expected
 
 
 @pytest.mark.slow

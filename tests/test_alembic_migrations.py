@@ -57,6 +57,9 @@ _COLUMNS_ADDED_BY_MIGRATIONS = [
     ("dataset", "created_manually"),
     ("dataset", "masked_ranges"),
     ("dataset", "target_column"),
+    ("dataset", "storage_path"),
+    ("dataset", "sha256"),
+    ("dataset", "spec_version"),
 ]
 
 # Tables added by alembic migrations (not in the baseline schema).
@@ -671,6 +674,7 @@ def test_target_column_migration_preserves_and_separates_specifications(engine):
         session.flush()
         session.add(Backtest(dataset_id=1, model_id="test", model_db_id=model.id, specification_id=custom.id))
         session.commit()
+    _forget_stored_datasets(engine)
     command.downgrade(cfg, "d6e7f8a3b4c5")
     with engine.connect() as conn:
         assert conn.execute(sa.text("SELECT id FROM backtestspecification ORDER BY id")).scalars().all() == [1, 2]
@@ -695,6 +699,7 @@ def test_prediction_alert_policy_migration_clears_startup_placeholders(engine, s
 
     cfg = _make_alembic_cfg(engine)
     command.stamp(cfg, "head")
+    _forget_stored_datasets(engine)
     command.downgrade(cfg, "e6f7a8b9c0d1")
     with engine.begin() as conn:
         # What the generic startup migration does before Alembic runs.
@@ -751,6 +756,10 @@ def test_alert_policy_output_codes_migration(engine, signal_prediction, generic_
         assert next(level.output_code for level in policy.levels if level.name == alert.level) == "2"
 
 
+# Not head: the later move of datasets to files refuses the downgrades these tests make.
+SIGNAL_RENAME_REVISION = "a1c3e5f70926"
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("startup_ran_first", [False, True])
 def test_signal_rename_preserves_records_and_reverses(engine, legacy_signal_database, startup_ran_first):
@@ -770,7 +779,7 @@ def test_signal_rename_preserves_records_and_reverses(engine, legacy_signal_data
                 conn.execute(sa.text(f"UPDATE {name} SET signal_policy_id = 0"))
         SQLModel.metadata.create_all(engine)
 
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, SIGNAL_RENAME_REVISION)
     with engine.connect() as conn:
         for table in tables:
             assert conn.execute(sa.select(table).order_by(table.c.id)).mappings().all() == expected[table.name]
@@ -793,7 +802,7 @@ def test_signal_rename_preserves_records_and_reverses(engine, legacy_signal_data
     with engine.connect() as conn:
         assert conn.execute(sa.text("SELECT * FROM alert ORDER BY id")).mappings().all() == legacy_signals
         assert conn.execute(sa.text("SELECT * FROM alertpolicy ORDER BY id")).mappings().all() == legacy_policies
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, SIGNAL_RENAME_REVISION)
 
 
 @pytest.mark.slow
@@ -810,7 +819,7 @@ def test_signal_rename_is_skipped_when_the_new_tables_hold_data(engine, legacy_s
         session.add(SignalPolicy(name="written by a build of the new release"))
         session.commit()
 
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, SIGNAL_RENAME_REVISION)
     with engine.connect() as conn:
         assert conn.execute(sa.text("SELECT count(*) FROM alertpolicy")).scalar_one() > 0
         assert conn.execute(sa.text("SELECT count(*) FROM signalpolicy")).scalar_one() == 1
@@ -851,7 +860,7 @@ def test_signal_rename_reverses_after_an_older_release_started_first(
     with engine.connect() as conn:
         legacy_signals = conn.execute(sa.text("SELECT * FROM alert ORDER BY id")).mappings().all()
         legacy_policies = conn.execute(sa.text("SELECT * FROM alertpolicy ORDER BY id")).mappings().all()
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, SIGNAL_RENAME_REVISION)
     with engine.begin() as conn:
         _start_older_release(conn, older_release_stored_rows)
 
@@ -866,10 +875,7 @@ def test_signal_rename_reverses_after_an_older_release_started_first(
 
 
 def _start_up(engine, monkeypatch, caplog):
-    """Run startup's schema steps against engine, without seeding models, and return its log messages.
-
-    Alembic's logging config replaces the root handlers, so caplog listens on the module logger.
-    """
+    """Run startup's schema steps against engine, without seeding models, and return its log messages."""
     import logging
 
     from chap_core.database import database, model_template_seed
@@ -934,6 +940,225 @@ def test_startup_still_adds_missing_columns_to_a_database_without_alembic(engine
 
     assert "Adding missing column target_column to table dataset" in messages
     assert _current_revision(engine) == ScriptDirectory.from_config(_make_alembic_cfg(engine)).get_current_head()
+
+
+def _forget_stored_datasets(engine):
+    """Clear storage_path, which the move revision's downgrade refuses to pass while it is set.
+
+    For tests of other revisions' downgrades, whose datasets only come along for the ride.
+    """
+    with engine.begin() as conn:
+        conn.execute(sa.text("UPDATE dataset SET storage_path = NULL"))
+
+
+@pytest.mark.slow
+def test_upgrading_moves_datasets_stored_as_rows_to_files(engine):
+    """A database from before file storage is upgraded with its datasets moved, ids kept and rows deleted."""
+    import pyarrow.parquet as pq
+    from alembic import command
+
+    from chap_core.database import dataset_store
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    SQLModel.metadata.create_all(engine)
+    cfg = _make_alembic_cfg(engine)
+    command.stamp(cfg, "head")
+    command.downgrade(cfg, "b197b5ecfd4a")
+    with engine.begin() as conn:
+        dataset_id = conn.execute(
+            sa.text("INSERT INTO dataset (id, name, covariates) VALUES (41, 'old', '[\"disease_cases\"]') RETURNING id")
+        ).scalar_one()
+        conn.execute(
+            sa.text(
+                "INSERT INTO observation (dataset_id, org_unit, period, feature_name, value) VALUES "
+                "(41, 'A', '202401', 'disease_cases', 1), (41, 'A', '202402', 'disease_cases', NULL)"
+            )
+        )
+
+    command.upgrade(cfg, "head")
+
+    with engine.connect() as conn:
+        storage_path = conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one()
+        assert conn.execute(sa.text("SELECT count(*) FROM observation")).scalar_one() == 0
+        # Truncated, not only deleted: the database gives the rows' space back at the upgrade.
+        assert conn.execute(sa.text("SELECT pg_relation_size('observation')")).scalar_one() == 0
+    assert dataset_id == 41
+    assert pq.read_table(dataset_store.observations_file(storage_path)).to_pylist() == [
+        {"location": "A", "time_period": "202401", "disease_cases": 1.0},
+        {"location": "A", "time_period": "202402", "disease_cases": None},
+    ]
+    # Downgrading past the move would drop storage_path with the rows already gone: it refuses.
+    with pytest.raises(RuntimeError, match="Restore the backup"):
+        command.downgrade(cfg, "b197b5ecfd4a")
+    with engine.connect() as conn:
+        assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "d41e7a9c2b85"
+        assert conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one() == storage_path
+    # The module shares its database; later tests start Chap with another data directory.
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM dataset"))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("failure", ["not_committed", "committed_but_raised", "database_unreachable_after"])
+def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monkeypatch, caplog, failure):
+    """A retried startup must not leave a full set of dataset folders behind for every failed commit.
+
+    It must also keep the folders when the commit went through although it raised, and check again
+    later when the database cannot be asked.
+    """
+    from alembic import command
+
+    from chap_core.database import dataset_store
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    SQLModel.metadata.create_all(engine)
+    cfg = _make_alembic_cfg(engine)
+    command.stamp(cfg, "head")
+    # From before the storage columns, as a real upgrade starts: a failed commit rolls them back too.
+    command.downgrade(cfg, "a1c3e5f70926")
+    with engine.begin() as conn:
+        conn.execute(sa.text("INSERT INTO dataset (id, name, covariates) VALUES (41, 'old', '[\"disease_cases\"]')"))
+        conn.execute(
+            sa.text(
+                "INSERT INTO observation (dataset_id, org_unit, period, feature_name, value) "
+                "VALUES (41, 'A', '202401', 'disease_cases', 1)"
+            )
+        )
+    commit = sa.engine.Connection.commit
+    connect = sa.engine.Engine.connect
+    failed = []
+    unreachable = []
+
+    def commit_failing_once_after_the_move(self):
+        folders = dataset_store.datasets_dir()
+        if not failed and folders.is_dir() and any(folders.iterdir()):
+            failed.append(True)
+            if failure == "committed_but_raised":
+                commit(self)
+            raise sa.exc.OperationalError("COMMIT", {}, Exception("connection lost"))
+        commit(self)
+
+    def connect_failing_once_after_the_commit(self):
+        if failure == "database_unreachable_after" and failed and not unreachable:
+            unreachable.append(True)
+            raise sa.exc.OperationalError("connect", {}, Exception("connection refused"))
+        return connect(self)
+
+    monkeypatch.setattr(sa.engine.Connection, "commit", commit_failing_once_after_the_move)
+    monkeypatch.setattr(sa.engine.Engine, "connect", connect_failing_once_after_the_commit)
+
+    messages = _start_up(engine, monkeypatch, caplog)
+
+    assert failed
+    assert any("checking again on retry" in m for m in messages) is (failure == "database_unreachable_after")
+    assert any("Removed 1 dataset folder" in m for m in messages) is (failure != "committed_but_raised")
+    with engine.connect() as conn:
+        storage_path = conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one()
+    assert list(dataset_store.datasets_dir().iterdir()) == [dataset_store.folder_of(storage_path)]
+    # The module shares its database; later tests start Chap with another data directory.
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM dataset"))
+
+
+@pytest.mark.slow
+def test_startup_moves_the_datasets_of_a_database_from_before_alembic(engine, monkeypatch, caplog):
+    """The generic migration fills the new text columns with '', which must not count as moved."""
+    from chap_core.database import dataset_store
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as conn:
+        for column in ("storage_path", "sha256", "spec_version"):
+            conn.execute(sa.text(f"ALTER TABLE dataset DROP COLUMN {column}"))
+        conn.execute(sa.text("INSERT INTO dataset (id, name, covariates) VALUES (41, 'old', '[\"disease_cases\"]')"))
+        conn.execute(
+            sa.text(
+                "INSERT INTO observation (dataset_id, org_unit, period, feature_name, value) "
+                "VALUES (41, 'A', '202401', 'disease_cases', 1)"
+            )
+        )
+
+    _start_up(engine, monkeypatch, caplog)
+
+    with engine.connect() as conn:
+        storage_path = conn.execute(sa.text("SELECT storage_path FROM dataset WHERE id = 41")).scalar_one()
+        assert conn.execute(sa.text("SELECT count(*) FROM observation")).scalar_one() == 0
+    assert storage_path
+    assert dataset_store.observations_file(storage_path).is_file()
+    # The module shares its database; later tests start Chap with another data directory.
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM dataset"))
+
+
+def test_the_database_counts_as_migrated_at_the_newest_revision_or_a_newer_one(engine, postgres_container):
+    from alembic import command
+
+    from chap_core.database.database import database_is_migrated, wait_for_migrated_database
+
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    assert not database_is_migrated(engine)
+    SQLModel.metadata.create_all(engine)
+    cfg = _make_alembic_cfg(engine)
+    command.stamp(cfg, "head")
+    assert database_is_migrated(engine)
+    wait_for_migrated_database(postgres_container.get_connection_url(), poll_seconds=0)
+    command.downgrade(cfg, "b197b5ecfd4a")
+    assert not database_is_migrated(engine)
+    # An image rolled back after a newer release migrated the database
+    with engine.begin() as conn:
+        conn.execute(sa.text("UPDATE alembic_version SET version_num = 'ffffffffffff'"))
+    assert database_is_migrated(engine)
+
+
+def test_the_wait_for_the_migration_is_logged_again_with_the_reason(monkeypatch, caplog):
+    from chap_core.database import database
+
+    unreachable = sa.exc.OperationalError("SELECT 1", {}, Exception("connection refused"))
+    answers = iter([unreachable, False, False, True])
+
+    def answer(_engine):
+        result = next(answers)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(database, "database_is_migrated", answer)
+
+    database.wait_for_migrated_database("sqlite://", poll_seconds=0, report_seconds=0)
+
+    messages = [record.getMessage() for record in caplog.records if "Waiting for the API" in record.getMessage()]
+    assert len(messages) == 3
+    assert "connection refused" in messages[0]
+    assert "not at this release's revision" in messages[1]
+
+    caplog.clear()
+    answers = iter([False, False, False, True])
+    database.wait_for_migrated_database("sqlite://", poll_seconds=0, report_seconds=3600)
+    assert caplog.text.count("Waiting for the API") == 1
+
+
+@pytest.mark.slow
+def test_startup_keeps_the_logging_chap_set_up(engine, monkeypatch, caplog):
+    """The migrations must not apply alembic.ini's logging, which would hide what startup logs after them."""
+    import logging
+
+    root = logging.getLogger()
+    level, handlers = root.level, list(root.handlers)
+    monkeypatch.setattr(root, "level", logging.INFO)
+
+    _start_up(engine, monkeypatch, caplog)
+
+    assert root.level == logging.INFO
+    assert root.handlers == handlers
+    monkeypatch.setattr(root, "level", level)
 
 
 # Tables and columns at _GENERIC_SCHEMA_ALEMBIC_REVISION, from the models at the commit that

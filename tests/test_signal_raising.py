@@ -45,12 +45,13 @@ def test_severity_uses_policy_order(signal_prediction):
     assert [a.level for a in signals] == ["level_1", "level_1"]
 
 
-def test_thresholds_use_backtest_target_column(signal_prediction):
+def test_thresholds_use_backtest_target_column(signal_prediction, edit_stored_dataset):
     session, prediction = signal_prediction
     prediction.prediction_setup.backtest.specification.target_column = "hospitalisations"
-    for observation in prediction.dataset.observations:
-        observation.feature_name = "hospitalisations"
     session.commit()
+    edit_stored_dataset(
+        session, prediction.dataset_id, lambda frame: frame.rename(columns={"disease_cases": "hospitalisations"})
+    )
     signals = raise_signals_for_prediction(session, prediction.id)
     assert {(a.org_unit, a.time_period, a.level) for a in signals} == {
         ("A", "2024-01", "level_1"),
@@ -69,12 +70,9 @@ def test_alarm_threshold_is_inclusive_but_samples_must_be_above_line(signal_pred
     assert any(a.org_unit == "A" and a.time_period == "2024-01" for a in signals) is fires
 
 
-def test_missing_season_history_is_skipped_with_warning(signal_prediction, caplog):
+def test_missing_season_history_is_skipped_with_warning(signal_prediction, edit_stored_dataset, caplog):
     session, prediction = signal_prediction
-    for observation in list(prediction.dataset.observations):
-        if observation.period.endswith("-01"):
-            session.delete(observation)
-    session.commit()
+    edit_stored_dataset(session, prediction.dataset_id, lambda frame: frame[~frame["time_period"].str.endswith("-01")])
     with caplog.at_level(logging.WARNING):
         signals = raise_signals_for_prediction(session, prediction.id)
     assert [(a.org_unit, a.time_period) for a in signals] == [("A", "2024-02")]

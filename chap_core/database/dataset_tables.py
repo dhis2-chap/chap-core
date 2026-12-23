@@ -251,6 +251,15 @@ class DataSet(DataSetBase, table=True):
     """Persisted dataset row with its child observations."""
 
     created_by: str | None = Field(default=None, description=CREATED_BY_DESCRIPTION)
+    storage_path: str | None = Field(
+        default=None,
+        description=(
+            "The dataset's folder relative to the store root, such as `datasets/<key>`. "
+            "Empty for a dataset still stored as observation rows."
+        ),
+    )
+    sha256: str | None = Field(default=None, description="SHA-256 of the stored observations file.")
+    spec_version: str | None = Field(default=None, description="Version of the dataset file format it is stored in.")
     observations: list[Observation] = Relationship(back_populates="dataset", cascade_delete=True)
 
 
