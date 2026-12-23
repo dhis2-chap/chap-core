@@ -1118,6 +1118,33 @@ def test_the_database_counts_as_migrated_at_the_newest_revision_or_a_newer_one(e
     assert database_is_migrated(engine)
 
 
+def test_the_wait_for_the_migration_is_logged_again_with_the_reason(monkeypatch, caplog):
+    from chap_core.database import database
+
+    unreachable = sa.exc.OperationalError("SELECT 1", {}, Exception("connection refused"))
+    answers = iter([unreachable, False, False, True])
+
+    def answer(_engine):
+        result = next(answers)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(database, "database_is_migrated", answer)
+
+    database.wait_for_migrated_database("sqlite://", poll_seconds=0, report_seconds=0)
+
+    messages = [record.getMessage() for record in caplog.records if "Waiting for the API" in record.getMessage()]
+    assert len(messages) == 3
+    assert "connection refused" in messages[0]
+    assert "not at this release's revision" in messages[1]
+
+    caplog.clear()
+    answers = iter([False, False, False, True])
+    database.wait_for_migrated_database("sqlite://", poll_seconds=0, report_seconds=3600)
+    assert caplog.text.count("Waiting for the API") == 1
+
+
 @pytest.mark.slow
 def test_startup_keeps_the_logging_chap_set_up(engine, monkeypatch, caplog):
     """The migrations must not apply alembic.ini's logging, which would hide what startup logs after them."""

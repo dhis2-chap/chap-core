@@ -964,21 +964,33 @@ def database_is_migrated(engine: Engine) -> bool:
     return current in script.get_heads() or current not in {revision.revision for revision in script.walk_revisions()}
 
 
-def wait_for_migrated_database(database_url: str, poll_seconds: float = 5.0) -> None:
-    """Block until the API has migrated the database, however long its upgrade takes."""
+def wait_for_migrated_database(database_url: str, poll_seconds: float = 5.0, report_seconds: float = 60.0) -> None:
+    """Block until the API has migrated the database, however long its upgrade takes.
+
+    There is no time limit, since moving a large database to files can take long. The wait is
+    logged every ``report_seconds``, so a migration that keeps failing shows in the worker's log.
+    """
     probe = create_engine(database_url, poolclass=NullPool)
     try:
-        waiting = False
+        started = time.monotonic()
+        next_report = started
         while True:
+            reason = "the database is not at this release's revision yet"
             try:
                 if database_is_migrated(probe):
                     return
-            except sqlalchemy.exc.OperationalError:
-                pass
-            if not waiting:
+            except sqlalchemy.exc.OperationalError as error:
+                reason = f"cannot reach the database: {error.orig}"
+            now = time.monotonic()
+            if now >= next_report:
                 # A warning: Celery sets up logging only after this runs, and Python shows only warnings until then.
-                logger.warning("Waiting for the API to migrate the database before taking jobs")
-                waiting = True
+                logger.warning(
+                    "Waiting for the API to migrate the database before taking jobs (%d s so far): %s. "
+                    "If this goes on, check the API's log.",
+                    now - started,
+                    reason,
+                )
+                next_report = now + report_seconds
             time.sleep(poll_seconds)
     finally:
         probe.dispose()
