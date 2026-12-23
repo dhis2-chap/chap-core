@@ -36,10 +36,12 @@ import datetime
 import hashlib
 import json
 import logging
+import math
 import shutil
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import geopandas as gpd
 import numpy as np
@@ -66,6 +68,8 @@ DATASETS_FOLDER = "datasets"
 KEY = ["location", "time_period", "feature_name"]
 CHUNK_ROWS = 100_000
 LOCATION_PROPERTIES = ("name", "parent", "level")
+# Stored GeoJSON can hold any JSON in these, and mix types between locations, which Parquet columns cannot.
+LOCATION_TYPES = {"location": pa.string(), "name": pa.string(), "parent": pa.string(), "level": pa.int64()}
 # The Alembic config attribute listing the storage paths of the folders the move wrote, for a caller whose
 # commit fails to remove.
 WRITTEN_FOLDERS = "chap.dataset_move.written_folders"
@@ -297,6 +301,30 @@ def _wide(frame: pd.DataFrame, covariates: list[str]) -> pd.DataFrame:
     )
 
 
+def _text_property(value: Any) -> str | None:
+    """A location property as text. An object, list or number becomes its JSON text, and an empty one null."""
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str) if value not in ({}, []) else None
+
+
+def _level_property(value: Any) -> int | None:
+    """A location's level as a whole number, or null when it is not one."""
+    try:
+        number = math.nan if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    # Above 2**53 a float, which pandas uses for a column with gaps, no longer holds every whole number.
+    return int(number) if number.is_integer() and abs(number) <= 2**53 else None
+
+
+def _typed_locations(table: pa.Table) -> pa.Table:
+    """The locations table with the same column types whatever the values, also when a column is all null."""
+    for name, column_type in LOCATION_TYPES.items():
+        table = table.set_column(table.schema.get_field_index(name), name, table.column(name).cast(column_type))
+    return table
+
+
 def _write_folder(folder: Path, observations: pd.DataFrame, geojson: dict | None, info: dict) -> str:
     """Write a version 1 dataset folder under a temporary name, rename it, and return the observations file's hash."""
     temporary = folder.with_name(f".tmp-{folder.name}")
@@ -322,19 +350,23 @@ def _write_folder(folder: Path, observations: pd.DataFrame, geojson: dict | None
         observations_path = temporary / "observations.parquet"
         pq.write_table(table, observations_path, compression="zstd", row_group_size=20_000, write_page_index=True)
 
-        locations = [
-            {
-                "location": str(feature.get("id")),
-                **{name: (feature.get("properties") or {}).get(name) for name in LOCATION_PROPERTIES},
-                "geometry": None if feature.get("geometry") is None else shape(feature["geometry"]),
-            }
-            for feature in (geojson or {}).get("features", [])
-        ]
+        locations = []
+        for feature in (geojson or {}).get("features", []):
+            properties = feature.get("properties") or {}
+            locations.append(
+                {
+                    "location": str(feature.get("id")),
+                    "name": _text_property(properties.get("name")),
+                    "parent": _text_property(properties.get("parent")),
+                    "level": _level_property(properties.get("level")),
+                    "geometry": None if feature.get("geometry") is None else shape(feature["geometry"]),
+                }
+            )
         locations_path = temporary / "locations.parquet"
         gpd.GeoDataFrame(
             locations, columns=["location", *LOCATION_PROPERTIES, "geometry"], geometry="geometry", crs=4326
         ).to_parquet(locations_path, index=False)
-        table = pq.read_table(locations_path)
+        table = _typed_locations(pq.read_table(locations_path))
         # As the writer of version 1 does: the locations file carries the default dataset settings.
         default_info = {"name": None, "target_column": "disease_cases", "masked_ranges": []}
         table = table.replace_schema_metadata(

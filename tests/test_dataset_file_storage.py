@@ -5,6 +5,9 @@ import json
 import os
 import time
 
+import geopandas as gpd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
@@ -16,6 +19,7 @@ from chap_core.database.dataset_tables import DataSet, DataSetCreateInfo, Observ
 from chap_core.file_io.dataset_files import SPEC_VERSION
 from chap_core.rest_api.app import app
 from chap_core.rest_api.v1.routers.dependencies import get_session
+from tests.dataset_rows import move_all
 
 
 def _save(engine, data, name):
@@ -109,6 +113,50 @@ def test_a_dataset_stored_as_files_has_a_folder_and_no_rows(engine, health_popul
     rows = sum(len(data.time_period) for data in health_population_data.values())
     assert manifest["files"]["observations.parquet"]["rows"] == rows
     assert datetime.datetime.fromisoformat(manifest["created"]).utcoffset() == datetime.timedelta(0)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("only_the_empty_parent", [False, True])
+def test_locations_with_properties_of_mixed_types_are_stored(
+    engine, health_population_data, mixed_location_properties, moved, only_the_empty_parent
+):
+    """GeoJSON properties can hold any JSON, and one odd location must not stop an import or the whole move."""
+    geojson, expected = mixed_location_properties
+    if only_the_empty_parent:  # with no other parent, an empty object has no Parquet type at all
+        features = json.loads(geojson)["features"][2:3]
+        geojson, expected = json.dumps({"type": "FeatureCollection", "features": features}), expected[2:3]
+    with Session(engine) as session:
+        manager = DataSetManager(session)
+        if moved:
+            row = DataSet(
+                name="old",
+                covariates=["disease_cases"],
+                geojson=geojson,
+                observations=[Observation(org_unit="loc0", period="202401", feature_name="disease_cases", value=1.0)],
+            )
+            session.add(row)
+            session.commit()
+            dataset_id = row.id
+            assert move_all(session) == 1
+        else:
+            dataset_id = manager.save_dataset(DataSetCreateInfo(name="new"), health_population_data, geojson)
+        path = dataset_store.folder_of(_storage_path(manager, dataset_id)) / "locations.parquet"
+        stored = manager.find_by_id(dataset_id)
+        assert stored is not None and stored.geojson is not None
+        assert (
+            json.loads(stored.geojson)["features"][0]["properties"] == json.loads(geojson)["features"][0]["properties"]
+        )
+
+    table = pq.read_table(path)
+    rows = table.select(["name", "parent", "level"]).to_pylist()
+    assert [tuple(row.values()) for row in rows] == expected
+    assert [table.schema.field(name).type for name in ("location", "name", "parent", "level")] == [
+        pa.string(),
+        pa.string(),
+        pa.string(),
+        pa.int64(),
+    ]
+    assert len(gpd.read_parquet(path)) == len(expected)
 
 
 def test_a_failure_before_the_commit_leaves_no_folder(

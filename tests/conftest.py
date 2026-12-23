@@ -269,6 +269,32 @@ def edit_stored_dataset():
 
 
 @pytest.fixture
+def mixed_location_properties():
+    """GeoJSON whose name, parent and level mix JSON types between locations, and the rows to store for it.
+
+    The rows are ``(name, parent, level)`` per location, in the order of the features.
+    """
+    cases = [
+        ("Oslo", "parent", 2, ("Oslo", "parent", 2)),
+        (101, {"id": "abc"}, "2", ("101", '{"id": "abc"}', 2)),
+        (None, {}, 2.5, (None, None, None)),
+        (True, ["a", "b"], True, ("true", '["a", "b"]', None)),
+        ("", [], 10**400, ("", None, None)),
+        ({"nb": "Tromsø"}, 7, "district", ('{"nb": "Tromsø"}', "7", None)),
+    ]
+    features = [
+        {
+            "type": "Feature",
+            "id": f"loc{number}",
+            "geometry": {"type": "Point", "coordinates": [10.0, 60.0 + number]},
+            "properties": {"name": name, "parent": parent, "level": level},
+        }
+        for number, (name, parent, level, _) in enumerate(cases)
+    ]
+    return json.dumps({"type": "FeatureCollection", "features": features}), [case[-1] for case in cases]
+
+
+@pytest.fixture
 def move_to_rows():
     """Turn a saved dataset into one stored as observation rows, as datasets were before file storage.
 
