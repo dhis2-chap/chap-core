@@ -50,6 +50,8 @@ KEY_DATASET = "chap.dataset"
 KEY_COLUMNS = "chap.columns"
 KEY_PROVENANCE = "chap.provenance"
 LOCATION_PROPERTIES = ("name", "parent", "level")
+# GeoJSON properties can hold any JSON, and mix types between locations, which Parquet columns cannot.
+LOCATION_TYPES = {"location": pa.string(), "name": pa.string(), "parent": pa.string(), "level": pa.int64()}
 
 
 class DatasetFileError(ValueError):
@@ -263,11 +265,21 @@ def _json_value(value: Any) -> Any:
 
 
 def write_dataset_files(
-    dataset: DataSet, directory: Path, metadata: DatasetFileMetadata | None = None
+    dataset: DataSet,
+    directory: Path,
+    metadata: DatasetFileMetadata | None = None,
+    polygons: FeatureCollectionModel | None = None,
 ) -> tuple[Path, Path]:
-    """Write ``observations.parquet`` and ``locations.parquet`` for ``dataset`` into ``directory``."""
-    metadata = metadata or DatasetFileMetadata()
-    directory.mkdir(parents=True, exist_ok=True)
+    """Write ``observations.parquet`` and ``locations.parquet`` for ``dataset`` into ``directory``.
+
+    The locations come from ``polygons`` when given, and from the dataset's own polygons otherwise.
+    """
+    polygons = polygons if polygons is not None else dataset.polygons
+    return write_frame_files(observations_frame(dataset), directory, metadata, polygons)
+
+
+def observations_frame(dataset: DataSet) -> pd.DataFrame:
+    """The wide observations of ``dataset``: ``location``, ``time_period``, then one column per feature."""
     features = list(dataset.field_names())
     frames = [
         pd.DataFrame(
@@ -279,7 +291,47 @@ def write_dataset_files(
         )
         for location, data in dataset.items()
     ]
-    observations = pd.concat(frames, ignore_index=True).sort_values(["location", "time_period"], kind="stable")
+    return pd.concat(frames, ignore_index=True)
+
+
+def _text_property(value: Any) -> str | None:
+    """A location property as text. An object, list or number becomes its JSON text, and an empty one null."""
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str) if value not in ({}, []) else None
+
+
+def _level_property(value: Any) -> int | None:
+    """A location's level as a whole number, or null when it is not one."""
+    try:
+        number = math.nan if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    # Above 2**53 a float, which pandas uses for a column with gaps, no longer holds every whole number.
+    return int(number) if number.is_integer() and abs(number) <= 2**53 else None
+
+
+def _typed_locations(table: pa.Table) -> pa.Table:
+    """The locations table with the same column types whatever the values, also when a column is all null."""
+    for name, column_type in LOCATION_TYPES.items():
+        table = table.set_column(table.schema.get_field_index(name), name, table.column(name).cast(column_type))
+    return table
+
+
+def write_frame_files(
+    observations: pd.DataFrame,
+    directory: Path,
+    metadata: DatasetFileMetadata | None = None,
+    polygons: FeatureCollectionModel | None = None,
+) -> tuple[Path, Path]:
+    """Write ``observations.parquet`` from a wide frame, and ``locations.parquet`` from ``polygons``, into ``directory``.
+
+    ``observations`` has ``location``, ``time_period`` and one float column per feature. The file is
+    sorted by location, then period.
+    """
+    metadata = metadata or DatasetFileMetadata()
+    directory.mkdir(parents=True, exist_ok=True)
+    observations = observations.sort_values(["location", "time_period"], kind="stable")
     table = pa.Table.from_pandas(observations, preserve_index=False)
     table = table.replace_schema_metadata({**(table.schema.metadata or {}), **metadata_keys(metadata)})
     observations_path = directory / "observations.parquet"
@@ -287,12 +339,14 @@ def write_dataset_files(
 
     locations_path = directory / "locations.parquet"
     rows = []
-    for feature in dataset.polygons.features if dataset.polygons is not None else []:
+    for feature in polygons.features if polygons is not None else []:
         properties = feature.properties or {}
         rows.append(
             {
                 "location": str(feature.id),
-                **{key: properties.get(key) for key in LOCATION_PROPERTIES},
+                "name": _text_property(properties.get("name")),
+                "parent": _text_property(properties.get("parent")),
+                "level": _level_property(properties.get("level")),
                 "geometry": None if feature.geometry is None else shape(feature.geometry.model_dump()),
             }
         )
@@ -301,7 +355,7 @@ def write_dataset_files(
     )
     # geopandas writes the `geo` key; Chap's keys are merged in afterwards so the file stays GeoParquet.
     frame.to_parquet(locations_path, index=False)
-    table = pq.read_table(locations_path)
+    table = _typed_locations(pq.read_table(locations_path))
     table = table.replace_schema_metadata(
         {**(table.schema.metadata or {}), **metadata_keys(DatasetFileMetadata(provenance=metadata.provenance))}
     )

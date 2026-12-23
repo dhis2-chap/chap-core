@@ -9,6 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV MPLCONFIGDIR=/tmp
 ENV PORT=8000
 ENV PATH="/app/.venv/bin:$PATH"
+# Datasets are stored in <CHAP_DATA>/datasets, the volume the API and the worker share
+ENV CHAP_DATA=/data
 
 ARG GIT_REVISION=""
 ENV GIT_REVISION=${GIT_REVISION}
@@ -19,7 +21,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt install -y --no-install-recommends git curl && \
     apt clean && rm -rf /var/lib/apt/lists/* && \
 \
-    useradd --no-create-home --shell /usr/sbin/nologin chap
+    # The same uid and gid as the worker image, so both can write the volumes they share
+    groupadd --gid 1000 chap && \
+    useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin chap
 
 WORKDIR /app
 
@@ -31,6 +35,9 @@ COPY --chown=root:root ./alembic ./alembic
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev && \
     python -m compileall -q chap_core/
+
+# Named volumes copy this on first mount, so the chap user can write to it
+RUN mkdir -p /data/datasets && chown chap:chap /data/datasets
 
 HEALTHCHECK CMD curl --fail http://localhost:${PORT}/health || exit 1
 

@@ -9,6 +9,7 @@ import psycopg2
 import sqlalchemy
 from sqlalchemy import Engine, insert
 from sqlalchemy.orm import selectinload
+from sqlalchemy.pool import NullPool
 from sqlmodel import Session, SQLModel, col, create_engine, select
 from sqlmodel.sql.expression import SelectOfScalar
 
@@ -24,6 +25,7 @@ from ..models import ModelTemplate
 from ..models.configured_model import ConfiguredModel
 from ..models.external_chapkit_model import ExternalChapkitModelTemplate
 from ..services.model_marketplace import RESERVED_CONFIG_KEYS
+from . import dataset_store
 from .dataset_manager import DataSetManager
 from .dataset_tables import DataSet
 from .model_spec_tables import ModelSpecRead
@@ -53,6 +55,8 @@ logger = logging.getLogger(__name__)
 _GENERIC_SCHEMA_ALEMBIC_REVISION = "a7b8c9d0e1f2"
 
 _ALEMBIC_INI_PATH = Path(__file__).parent.parent.parent / "alembic.ini"
+# The Alembic config attribute in which the dataset move revision (d41e7a9c2b85) lists the folders it wrote.
+_DATASET_MOVE_WRITTEN_FOLDERS = "chap.dataset_move.written_folders"
 
 # Forecast rows inserted per statement when storing a backtest; each carries its samples.
 FORECAST_INSERT_BATCH_SIZE = 5_000
@@ -838,10 +842,13 @@ class SessionWrapper:
             self.session.add(row)
 
 
-def _run_alembic_migrations(engine):
+def _run_alembic_migrations(engine, uncommitted_folders: list[str] | None = None):
     """
     Run Alembic migrations programmatically.
     This is called after the custom migration system to apply any Alembic-managed schema changes.
+
+    When the migrations fail after the dataset move wrote its folders, those folders are removed, and
+    the ones that cannot be checked yet are added to ``uncommitted_folders`` for the next attempt.
     """
     from alembic.config import Config
     from alembic.migration import MigrationContext
@@ -860,6 +867,7 @@ def _run_alembic_migrations(engine):
 
         # Create Alembic config
         alembic_cfg = Config(str(alembic_ini_path))
+        alembic_cfg.attributes["configure_logger"] = False
 
         # Pass the engine connection to Alembic for programmatic usage
         with engine.connect() as connection:
@@ -885,10 +893,15 @@ def _run_alembic_migrations(engine):
                     )
                     return
 
-            command.upgrade(alembic_cfg, "head")
-            # The revision check above autobegins a transaction on this connection, and
-            # Alembic does not commit a transaction it did not start.
-            connection.commit()
+            try:
+                command.upgrade(alembic_cfg, "head")
+                # The revision check above autobegins a transaction on this connection, and
+                # Alembic does not commit a transaction it did not start.
+                connection.commit()
+            except BaseException:
+                if uncommitted_folders is not None:
+                    uncommitted_folders.extend(alembic_cfg.attributes.get(_DATASET_MOVE_WRITTEN_FOLDERS, []))
+                raise
 
         logger.info("Completed Alembic migrations successfully")
 
@@ -896,7 +909,91 @@ def _run_alembic_migrations(engine):
         # Continuing on a partially migrated schema leaves alembic_version stalled and
         # every later revision skipped, so startup has to fail here.
         logger.error(f"Error during Alembic migrations: {e}", exc_info=True)
+        # After the connection above has rolled back, so the check does not wait on the migration's locks.
+        if uncommitted_folders:
+            _remove_unclaimed_dataset_folders(engine, uncommitted_folders)
         raise
+
+
+def _remove_unclaimed_dataset_folders(engine: Engine, storage_paths: list[str]) -> None:
+    """Remove the folders a dataset move wrote but did not commit, and take them off ``storage_paths``.
+
+    A commit that raised may still have gone through, so a folder that a dataset points at is kept.
+    Alembic runs every revision in one transaction, so a failed upgrade from before the storage
+    columns rolls the ``storage_path`` column back too; then no dataset can point at a folder.
+    When the database cannot be asked, every folder stays on the list for the next attempt.
+    """
+    if not storage_paths:
+        return
+    try:
+        with Session(engine) as session:
+            columns = {column["name"] for column in sqlalchemy.inspect(session.connection()).get_columns("dataset")}
+            claimed = (
+                set(
+                    session.exec(select(DataSet.storage_path).where(col(DataSet.storage_path).in_(storage_paths))).all()
+                )
+                if "storage_path" in columns
+                else set()
+            )
+    except sqlalchemy.exc.SQLAlchemyError:
+        logger.warning("Could not check the dataset folders of a move that failed; checking again on retry")
+        return
+    unclaimed = [path for path in storage_paths if path not in claimed]
+    for path in unclaimed:
+        dataset_store.remove_dataset_folder(path)
+    if unclaimed:
+        logger.warning("Removed %d dataset folder(s) written by a move that was not committed", len(unclaimed))
+    storage_paths.clear()
+
+
+def database_is_migrated(engine: Engine) -> bool:
+    """Whether the API has migrated the database for this release.
+
+    True at this release's newest Alembic revision, and at a revision this release does not know,
+    which a newer release wrote before the image was rolled back (see ``_run_alembic_migrations``).
+    """
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    with engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_revision()
+    if current is None:
+        return False
+    script = ScriptDirectory.from_config(Config(str(_ALEMBIC_INI_PATH)))
+    return current in script.get_heads() or current not in {revision.revision for revision in script.walk_revisions()}
+
+
+def wait_for_migrated_database(database_url: str, poll_seconds: float = 5.0, report_seconds: float = 60.0) -> None:
+    """Block until the API has migrated the database, however long its upgrade takes.
+
+    There is no time limit, since moving a large database to files can take long. The wait is
+    logged every ``report_seconds``, so a migration that keeps failing shows in the worker's log.
+    """
+    probe = create_engine(database_url, poolclass=NullPool)
+    try:
+        started = time.monotonic()
+        next_report = started
+        while True:
+            reason = "the database is not at this release's revision yet"
+            try:
+                if database_is_migrated(probe):
+                    return
+            except sqlalchemy.exc.OperationalError as error:
+                reason = f"cannot reach the database: {error.orig}"
+            now = time.monotonic()
+            if now >= next_report:
+                # A warning: Celery sets up logging only after this runs, and Python shows only warnings until then.
+                logger.warning(
+                    "Waiting for the API to migrate the database before taking jobs (%d s so far): %s. "
+                    "If this goes on, check the API's log.",
+                    now - started,
+                    reason,
+                )
+                next_report = now + report_seconds
+            time.sleep(poll_seconds)
+    finally:
+        probe.dispose()
 
 
 def dispose_engine_after_fork() -> None:
@@ -918,8 +1015,12 @@ def create_db_and_tables():
     if engine is not None:
         logger.info("Engine set. Creating tables")
         n = 0
+        # Folders a failed attempt's dataset move wrote, which could not be checked and removed then.
+        uncommitted_folders: list[str] = []
         while n < 30:
             try:
+                _remove_unclaimed_dataset_folders(engine, uncommitted_folders)
+
                 # Step 1: Run custom migrations for backward compatibility (v1.0.17, etc.)
                 _run_generic_migration(engine)
 
@@ -927,7 +1028,7 @@ def create_db_and_tables():
                 SQLModel.metadata.create_all(engine)
 
                 # Step 3: Run Alembic migrations for future schema changes
-                _run_alembic_migrations(engine)
+                _run_alembic_migrations(engine, uncommitted_folders)
 
                 logger.info("Table created and migrations completed")
                 break
@@ -941,9 +1042,67 @@ def create_db_and_tables():
             from .model_template_seed import seed_configured_models_from_config_dir
 
             seed_configured_models_from_config_dir(session.session)
+            dataset_store.check_writable()
+            check_dataset_folders(DataSetManager(session.session))
+            _report_orphan_dataset_folders(DataSetManager(session.session))
             # seed_example_datasets(session)
     else:
         logger.warning("Engine not set. Tables not created")
+
+
+def check_dataset_folders(manager: DataSetManager) -> None:
+    """Log the datasets without files or whose folder is missing, and refuse to start when every folder is.
+
+    Every folder missing almost always means the data directory is not the one these datasets were
+    written to: a relative ``CHAP_DATA`` read from another folder, or a volume that is not mounted.
+    Serving then would answer every dataset with an error, so Chap stops instead.
+    """
+    without_files = manager.datasets_without_files()
+    if without_files:
+        logger.error(
+            "%d dataset(s) have no files and cannot be read: %s. An older version of Chap saved them after the "
+            "upgrade moved the datasets to files, or their file location was cleared. Import them again and delete these.",
+            len(without_files),
+            ", ".join(map(str, without_files)),
+        )
+    stored = manager.stored_paths()
+    missing = dataset_store.missing_folders(stored)
+    if not missing:
+        return
+    root = dataset_store.datasets_dir().resolve()
+    if len(missing) == len(stored):
+        raise RuntimeError(
+            f"None of the {len(stored)} stored datasets has its folder in {root}. "
+            "Check that CHAP_DATA points at the data directory they were written to."
+        )
+    logger.error(
+        "%d of %d stored datasets have no folder in %s and cannot be read: %s",
+        len(missing),
+        len(stored),
+        root,
+        ", ".join(missing),
+    )
+
+
+def _report_orphan_dataset_folders(manager: DataSetManager) -> None:
+    """Log dataset folders that no dataset points at. They are never removed automatically.
+
+    Removing them would delete every stored dataset if the API were started against the wrong
+    database, so an operator checks and removes them by hand.
+    """
+    try:
+        folders = manager.orphan_dataset_folders()
+    except OSError:
+        logger.exception("Could not list the dataset folders")
+        return
+    if folders:
+        logger.warning(
+            "%d dataset folder(s) in %s belong to no dataset in this database and were left in place. "
+            "Check that Chap is connected to the right database before removing them: %s",
+            len(folders),
+            folders[0].parent,
+            ", ".join(folder.name for folder in folders),
+        )
 
 
 def _run_v1_0_17_migrations(conn, engine):

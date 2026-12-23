@@ -518,14 +518,12 @@ def test_differing_parameters_produce_different_specifications(p_seeded_engine):
         assert (two_splits.n_splits, three_splits.n_splits) == (2, 3)
 
 
-def test_target_column_is_scored_and_separates_specifications(override_session, p_seeded_engine):
+def test_target_column_is_scored_and_separates_specifications(override_session, p_seeded_engine, edit_stored_dataset):
     from chap_core.assessment.evaluation import Evaluation
 
     with SessionWrapper(p_seeded_engine) as session:
         dataset_id = session.session.exec(select(DataSet.id)).first()
-        for observation in session.session.exec(select(Observation).where(Observation.feature_name == "population")):
-            observation.value = 7.0
-        session.session.commit()
+        edit_stored_dataset(session.session, dataset_id, lambda frame: frame.assign(population=7.0))
         params = {"n_periods": 3, "n_splits": 2}
         default = session.session.get(Backtest, _run(session, "default", dataset_id, **params))
         target = session.session.get(

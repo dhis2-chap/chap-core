@@ -1,0 +1,9 @@
+{
+  "about": "10 locations x 36 monthly periods (201601 to 201812), 4 value columns, jagged polygons of 800 points",
+  "seed": 42,
+  "http": 200,
+  "importedCount": 10,
+  "rejected": 0,
+  "rows": 360,
+  "values": 1440
+}

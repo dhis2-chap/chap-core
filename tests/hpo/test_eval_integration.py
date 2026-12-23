@@ -100,6 +100,8 @@ def test_evaluation_to_flat_converts_runtime_hpo_to_flat_metadata(
     """Evaluation keeps runtime HPO internally and converts it only at the flat serialization boundary."""
     hpo = make_hpo_result()
     backtest = MagicMock()
+    # No id: a backtest built in memory, so its forecasts and observations are read from it, not the database.
+    backtest.id = None
     backtest.forecasts = []
     backtest.dataset.observations = []
     evaluation = Evaluation(backtest, hpo=hpo)

@@ -1,0 +1,156 @@
+"""chap-test-data uploads stored as files, followed from the upload to the folder on disk and back out of the API.
+
+Each dataset is uploaded with ``POST /v1/crud/datasets/files`` and its import job run in this
+process. The folder it lands in is checked against the uploaded files, and every dataset endpoint
+is compared with the same upload stored as rows and moved to files, as at an upgrade.
+"""
+
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyarrow.parquet as pq
+import pytest
+from sqlmodel import Session, select
+
+from chap_core.database.database import SessionWrapper
+from chap_core.database.dataset_tables import DataSet, Observation
+from chap_core.file_io.dataset_files import read_metadata
+from chap_core.rest_api.job_registry import job_name_for, json_args, json_kwargs, resolve_job
+from chap_core.rest_api.v1.routers import analytics
+from tests.integration.rest_api.db_endpoint_helpers import client
+
+SAMPLES = Path(__file__).parents[3] / "example_data" / "chap_test_data"
+DATASETS = ["01-small-monthly", "07-masked-ranges"]
+
+
+class InProcessWorker:
+    """Runs a queued import job at once, in this process, the way the Celery worker runs it."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.results: list = []
+
+    def queue_db(self, func, *args, **kwargs):
+        # Through the JSON the broker carries, so the job gets what a real worker gets.
+        kwargs = {key: value for key, value in json_kwargs(kwargs).items() if not key.startswith("__")}
+        func, args, kwargs = resolve_job(job_name_for(func), json.loads(json.dumps(json_args(args))), kwargs)
+        with SessionWrapper(self.engine) as session:
+            self.results.append(func(*args, **kwargs | {"session": session}))
+
+        class Job:
+            id = f"job-{len(self.results)}"
+
+        return Job()
+
+
+@pytest.fixture
+def import_worker(clean_engine, dependency_overrides, monkeypatch):
+    worker = InProcessWorker(clean_engine)
+    monkeypatch.setattr(analytics, "worker", worker)
+    return worker
+
+
+def _upload(worker, name: str) -> int:
+    folder = SAMPLES / name
+    files = {
+        part: (f"{part}.parquet", (folder / f"{part}.parquet").read_bytes(), "application/vnd.apache.parquet")
+        for part in ("observations", "locations")
+    }
+    response = client.post("/v1/crud/datasets/files", files=files)
+    assert response.status_code == 200, response.text
+    expected = json.loads((folder / "expected.json").read_text())
+    assert response.json()["importedCount"] == expected["importedCount"]
+    assert response.json()["rejected"] == []
+    return worker.results[-1]
+
+
+def _frame(path_or_buffer) -> pd.DataFrame:
+    frame = pq.read_table(path_or_buffer).to_pandas()
+    return frame.sort_values(["location", "time_period"]).reset_index(drop=True)
+
+
+@pytest.mark.parametrize("name", DATASETS)
+def test_an_upload_lands_in_its_own_folder_as_uploaded(import_worker, clean_engine, dataset_file_storage, name):
+    dataset_id = _upload(import_worker, name)
+    expected = json.loads((SAMPLES / name / "expected.json").read_text())
+    with Session(clean_engine) as session:
+        dataset = session.get(DataSet, dataset_id)
+        assert dataset is not None and dataset.storage_path is not None
+        assert session.exec(select(Observation).where(Observation.dataset_id == dataset_id)).first() is None
+    folder = dataset_file_storage / dataset.storage_path
+    assert folder.parent == dataset_file_storage / "datasets"
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "locations.parquet",
+        "manifest.json",
+        "observations.parquet",
+    ]
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert manifest["name"] == name
+    assert manifest["files"]["observations.parquet"]["rows"] == expected["rows"]
+
+    uploaded = _frame(SAMPLES / name / "observations.parquet")
+    stored = _frame(folder / "observations.parquet")
+    uploaded_metadata = read_metadata(pq.read_schema(SAMPLES / name / "observations.parquet").metadata)
+    for masked in uploaded_metadata.dataset.masked_ranges:
+        inside = uploaded["time_period"].between(masked.start, masked.end)
+        assert inside.any()
+        uploaded.loc[inside, "disease_cases"] = np.nan
+    pd.testing.assert_frame_equal(stored, uploaded[stored.columns], check_dtype=False)
+    stored_metadata = read_metadata(pq.read_schema(folder / "observations.parquet").metadata)
+    assert stored_metadata.dataset == uploaded_metadata.dataset
+    stored_locations = pq.read_table(folder / "locations.parquet").column("location").to_pylist()
+    assert sorted(stored_locations) == sorted(set(uploaded["location"]))
+
+
+def _zip_frames(content: bytes) -> dict[str, pd.DataFrame]:
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        return {
+            name: pq.read_table(io.BytesIO(archive.read(name))).to_pandas().drop(columns="geometry", errors="ignore")
+            for name in archive.namelist()
+        }
+
+
+ENDPOINTS = [
+    "/v1/crud/datasets/{id}",
+    "/v1/crud/datasets/{id}/df",
+    "/v1/crud/datasets/{id}/csv",
+    "/v1/crud/datasets/{id}/files",
+    "/v1/analytics/actual-cases/{id}?isDatasetId=true",
+    "/v1/analytics/actual-cases/{id}?isDatasetId=true&orgUnits=adm0",
+    "/v1/analytics/actual-cases/{id}?isDatasetId=true&startPeriod=201705&endPeriod=201804",
+]
+
+
+@pytest.mark.parametrize("name", DATASETS)
+def test_the_api_answers_the_same_for_an_upload_moved_from_rows(import_worker, clean_engine, moved_from_rows, name):
+    with Session(clean_engine) as session:
+        moved_id = moved_from_rows(session, _upload(import_worker, name))
+    files_id = _upload(import_worker, name)
+
+    expected = json.loads((SAMPLES / name / "expected.json").read_text())
+    dataset = client.get(f"/v1/crud/datasets/{files_id}").json()
+    assert len(dataset["observations"]) == expected["values"]
+    assert len(dataset["orgUnits"]) == expected["importedCount"]
+
+    for path in ENDPOINTS:
+        moved = client.get(path.format(id=moved_id))
+        from_files = client.get(path.format(id=files_id))
+        assert moved.status_code == from_files.status_code == 200, path
+        if path.endswith("/files"):
+            moved_frames, files_frames = _zip_frames(moved.content), _zip_frames(from_files.content)
+            assert moved_frames.keys() == files_frames.keys()
+            for member in moved_frames:
+                pd.testing.assert_frame_equal(files_frames[member], moved_frames[member])
+        elif path.endswith("/csv"):
+            assert from_files.text == moved.text, path
+        else:
+            body_moved, body_files = moved.json(), from_files.json()
+            if isinstance(body_moved, dict):
+                for key in ("id", "created"):
+                    body_moved.pop(key, None)
+                    body_files.pop(key, None)
+            assert body_files == body_moved, path

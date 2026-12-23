@@ -9,6 +9,8 @@ ENV UV_LINK_MODE=copy
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV MPLCONFIGDIR=/tmp
 ENV PATH="/app/.venv/bin:$PATH"
+# Datasets are stored in <CHAP_DATA>/datasets, the volume the API and the worker share
+ENV CHAP_DATA=/data
 
 ARG GIT_REVISION=""
 ENV GIT_REVISION=${GIT_REVISION}
@@ -21,7 +23,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt install -y --no-install-recommends git curl r-base-core r-cran-tidyverse && \
     apt clean && rm -rf /var/lib/apt/lists/* && \
 \
-    useradd --create-home --shell /bin/bash chap
+    # The same uid and gid as the API image, so both can write the volumes they share
+    groupadd --gid 1000 chap && \
+    useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash chap
 
 WORKDIR /app
 
@@ -38,8 +42,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Create data directories and set ownership for the chap user
 # Each directory is owned explicitly rather than recursively owning /data
-RUN mkdir -p /data/logs /data/uv /data/renv /data/pytensor /data/runs \
-  && chown chap:chap /data/logs /data/uv /data/renv /data/pytensor /data/runs
+RUN mkdir -p /data/logs /data/uv /data/renv /data/pytensor /data/runs /data/datasets \
+  && chown chap:chap /data/logs /data/uv /data/renv /data/pytensor /data/runs /data/datasets
 
 HEALTHCHECK CMD /app/.venv/bin/celery -A chap_core.rest_api.celery_tasks inspect ping || exit 1
 

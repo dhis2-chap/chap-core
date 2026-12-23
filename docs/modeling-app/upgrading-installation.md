@@ -12,12 +12,37 @@ Follow these steps if you already have Chap Core installed and want to update to
 
 ## 1. Backup Your Database (Recommended)
 
-**Important:** Before upgrading, create a backup of your database to prevent data loss in case of issues.
+**Important:** Before upgrading, create a backup of your database to prevent data loss in case of issues. It is also the only way back to the previous version.
+
+Chap stores the observations of a dataset as files in the `datasets` volume, and the database holds the rows that point at them. A backup is the database dump and the `datasets` volume taken together: stop the API and the worker first, so that no dataset is added between the two.
 
 ```console
+# Stop the services that write datasets
+docker compose stop chap worker
+
 # Create a backup of the PostgreSQL database
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup_$(date +%Y%m%d_%H%M%S).sql
+
+# Create a backup of the dataset files (skip this before upgrading from a version without the datasets volume)
+docker compose run --rm --no-deps -T --entrypoint tar worker -C /data -cf - datasets > datasets_$(date +%Y%m%d_%H%M%S).tar
 ```
+
+!!! warning "If you use chap-devops"
+    Update [chap-devops](https://github.com/dhis2-chap/chap-devops) to v0.131.0 or newer and make a new backup with `chap-devops backup create` before you upgrade Chap. Older versions do not save the dataset files, and do not warn about it.
+
+!!! note "Datasets stored as files"
+    From this version, Chap stores every dataset as Parquet files in a new `datasets` volume, which `compose.yml` mounts at `/data/datasets` in the API and the worker.
+
+    The first time the new version starts, its database migration moves every dataset stored in the database over to files and deletes its rows from the database, which gives their disk space back at once. The files take far less space than the rows did. Each dataset keeps its id, so backtests and predictions keep pointing at it. The API logs its progress, and answers requests only once every dataset has moved. The worker takes no job until then, however long the move takes. A large database can take several minutes. If any dataset cannot be moved, none is: the API logs which ones failed and why, removes the files it wrote and stops, and starting it again tries them all again. Going back to the previous version afterwards means restoring the backup from step 1, so take it before upgrading. Starting the previous image on the upgraded database is not enough: it starts without an error, but finds no observations for any dataset.
+
+    The API refuses to start if it cannot write to the `datasets` volume, or if none of the stored datasets has its folder there, which means the volume or `CHAP_DATA` is not the one they were written to. A dataset whose folder alone is missing is logged as an error at startup, and the API answers 410 for it until its folder is restored or the dataset is deleted.
+
+    The check cannot tell a missing volume from folders deleted outside Chap, so an install with one stored dataset whose folder is lost refuses to start too. To recover, restore the `datasets` volume from the backup. If the folder is gone for good, list the datasets stored as files, clear the file location of the lost one so the API starts, then delete that dataset through the API. If backtests or predictions still use it, the delete names them; delete those first:
+
+    ```console
+    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c "SELECT id, name, storage_path FROM dataset WHERE storage_path IS NOT NULL"'
+    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c "UPDATE dataset SET storage_path = NULL WHERE id = <id>"'
+    ```
 
 ## 2. Update the Repository
 
@@ -83,8 +108,10 @@ For latest release go to: [https://github.com/dhis2-chap/chap-core/releases](htt
 
     Install uv first if you do not have it, as described in the [prerequisites](fresh-installation.md#prerequisites). `chap-admin` ships with chap-core 2.4.0 and later. Use only `compose.yml` and `compose.marketplace.yml` from then on. Running both overlays starts two EWARS services under the same id, and Chap sends work to whichever registered last. Backtests made with the old EWARS model are kept.
 
+Stop every container before you start the new version. Do not skip this step: a worker of the previous version still running while the new API moves the datasets to files can save a dataset the old way, and Chap then cannot read that dataset.
+
 ```console
-# Stop all containers first
+# Stop all containers first (required)
 docker compose -f compose.yml -f compose.marketplace.yml down
 
 # Spin the containers up with --build to get new changes
@@ -137,6 +164,9 @@ docker compose -f compose.yml -f compose.marketplace.yml up -d postgres
 # Wait for postgres to initialize, then restore the backup
 
 cat backup_20241023_120000.sql | docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"'
+
+# Restore the dataset files taken with the same backup
+cat datasets_20241023_120000.tar | docker compose -f compose.yml -f compose.marketplace.yml run --rm --no-deps -T --entrypoint tar worker -C /data -xf -
 
 # Start all services
 docker compose -f compose.yml -f compose.marketplace.yml up --build

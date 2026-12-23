@@ -79,6 +79,9 @@ class ChapSettings(BaseSettings):
     debug: Flag = False
     logs_dir: Path = Path("logs/")
     runs_dir: Path = Path("runs/")
+    # The data directory: root folder for what Chap stores on disk, such as dataset files in
+    # <data>/datasets/. Named `data` so the variable is CHAP_DATA and the config file key `data`.
+    data: Path = Path("data/")
     root_path: str = ""
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: list(DEFAULT_CORS_ORIGINS))
     api_token: SecretStr | None = None

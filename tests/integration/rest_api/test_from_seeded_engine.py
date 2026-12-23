@@ -37,7 +37,7 @@ def test_dataset(seeded_session: Session):
     assert dataset[0].period_type == "month"
     assert len(dataset) == 3
     assert not dataset[1].data_sources
-    assert len(dataset[1].observations) > 0
+    assert len(DataSetManager(seeded_session).observations(dataset[1].id)) > 0
 
 
 def test_get_evaluation_entries(override_session):
@@ -81,9 +81,7 @@ def test_actual_cases_filters_org_units(override_session):
 
 def test_actual_cases_body_matches_the_data_list_model(override_session, seeded_session):
     dataset = seeded_session.exec(select(DataSet).where(DataSet.name == "dataset_with_nans")).one()
-    target_rows = sorted(
-        (obs for obs in dataset.observations if obs.feature_name == dataset.target_column), key=lambda obs: obs.id
-    )
+    target_rows = DataSetManager(seeded_session).observations(dataset.id, feature_names=[dataset.target_column])
     expected = DataList(
         featureId=dataset.target_column,
         dhis2Id=dataset.target_column,
