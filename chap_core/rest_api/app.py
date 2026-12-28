@@ -17,7 +17,7 @@ from chap_core import __version__ as chap_core_version
 from chap_core.auth.context import PrincipalLogFilter
 from chap_core.auth.tokens import get_authentication
 from chap_core.database.database import DB_POOL_CONNECTIONS
-from chap_core.database.dataset_manager import DataSetFilesMissingError
+from chap_core.database.dataset_manager import DataSetFilesMissingError, DataSetWithoutFilesError
 from chap_core.rest_api.auth import ChapTokenBackend, on_authentication_error, warn_on_weak_token
 from chap_core.rest_api.authorization import (
     Refusal,
@@ -134,6 +134,13 @@ async def dataset_files_missing_handler(request: Request, exc: Exception):
             "An administrator can restore them from a backup, or the dataset can be deleted."
         },
     )
+
+
+@app.exception_handler(DataSetWithoutFilesError)
+async def dataset_without_files_handler(request: Request, exc: Exception):
+    """410: the dataset's row points at no files, so it cannot be read and has to be imported again."""
+    logger.error(f"{request.method} {request.url.path}: {exc}")
+    return JSONResponse(status_code=410, content={"detail": str(exc)})
 
 
 app.include_router(common_router)
