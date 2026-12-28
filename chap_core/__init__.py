@@ -14,6 +14,12 @@ from typing import TYPE_CHECKING
 # Must run before matplotlib is imported anywhere.
 os.environ.setdefault("MPLBACKEND", "Agg")
 
+# MLflow sends usage data to its developers by default. The people who run
+# Chap have not agreed to that. setdefault lets a user turn it on again by
+# exporting MLFLOW_DISABLE_TELEMETRY=false. Must run before mlflow is
+# imported anywhere.
+os.environ.setdefault("MLFLOW_DISABLE_TELEMETRY", "true")
+
 # gluonts.json emits a UserWarning at import when neither orjson nor ujson
 # is installed; chap_core does not exercise gluonts JSON I/O paths, so the
 # warning is benign noise. Filter must be installed before any gluonts
