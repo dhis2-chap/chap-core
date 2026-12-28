@@ -197,6 +197,22 @@ class DataSetManager(DbManager[DataSet]):
             return None
         return _observations_path(dataset_id, found[1])
 
+    def stored_files(self, dataset_id: int) -> tuple[Path, Path]:
+        """The observations and the locations file of a stored dataset.
+
+        Raises:
+            ValueError: no dataset has this id.
+            DataSetFilesMissingError: one of the files is missing.
+        """
+        dataset = self.find_by_id(dataset_id)
+        if dataset is None:
+            raise ValueError(f"Dataset with id {dataset_id} not found")
+        observations = _observations_path(dataset_id, dataset.storage_path)
+        locations = observations.with_name(dataset_store.LOCATIONS_FILE)
+        if not locations.is_file():
+            raise DataSetFilesMissingError(dataset_id, cast("str", dataset.storage_path))
+        return observations, locations
+
     def observations(
         self,
         dataset_id: int,

@@ -318,6 +318,18 @@ def _typed_locations(table: pa.Table) -> pa.Table:
     return table
 
 
+def _write_observations(table: pa.Table, where: Path | io.BytesIO, metadata: DatasetFileMetadata) -> None:
+    table = table.replace_schema_metadata({**(table.schema.metadata or {}), **metadata_keys(metadata)})
+    pq.write_table(table, where, compression="zstd", row_group_size=ROW_GROUP_SIZE, write_page_index=True)
+
+
+def observations_with_metadata(path: Path, metadata: DatasetFileMetadata) -> bytes:
+    """The observations file at ``path`` with its ``chap.*`` keys replaced by those of ``metadata``."""
+    buffer = io.BytesIO()
+    _write_observations(pq.read_table(path), buffer, metadata)
+    return buffer.getvalue()
+
+
 def write_frame_files(
     observations: pd.DataFrame,
     directory: Path,
@@ -333,9 +345,8 @@ def write_frame_files(
     directory.mkdir(parents=True, exist_ok=True)
     observations = observations.sort_values(["location", "time_period"], kind="stable")
     table = pa.Table.from_pandas(observations, preserve_index=False)
-    table = table.replace_schema_metadata({**(table.schema.metadata or {}), **metadata_keys(metadata)})
     observations_path = directory / "observations.parquet"
-    pq.write_table(table, observations_path, compression="zstd", row_group_size=ROW_GROUP_SIZE, write_page_index=True)
+    _write_observations(table, observations_path, metadata)
 
     locations_path = directory / "locations.parquet"
     rows = []

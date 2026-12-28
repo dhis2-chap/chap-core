@@ -19,10 +19,8 @@ import dataclasses
 import hashlib
 import json
 import logging
-import tempfile
 import zipfile
 from io import BytesIO
-from pathlib import Path as FilePath
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal
 
@@ -90,9 +88,9 @@ from chap_core.file_io.dataset_files import (
     DatasetFileError,
     DatasetFileMetadata,
     DatasetInfo,
+    observations_with_metadata,
     read_locations,
     read_observations,
-    write_dataset_files,
 )
 from chap_core.geometry import Polygons
 from chap_core.rest_api.authorization import ensure, require
@@ -1226,12 +1224,14 @@ def get_dataset_files(
     The files are in the format ``POST /v1/crud/datasets/files`` imports, with the dataset's name,
     target column, masked ranges and data sources in the observations file's ``chap.*`` metadata,
     so the two files import back to the same dataset when they are within the upload's limits.
+    The import refuses a dataset with no observations, and rejects locations without a polygon.
     404 if the dataset id is unknown.
     """
     stored = session.get(DataSet, dataset_id)
     if stored is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    dataset = DataSetManager(session).to_dataset(dataset_id)
+    observations, locations = DataSetManager(session).stored_files(dataset_id)
+    # The stored file does not have the data sources, which are kept on the dataset's row.
     metadata = DatasetFileMetadata(
         dataset=DatasetInfo(
             name=stored.name, target_column=stored.target_column, masked_ranges=stored.masked_ranges or []
@@ -1242,12 +1242,10 @@ def get_dataset_files(
         },
     )
     buffer = BytesIO()
-    with tempfile.TemporaryDirectory() as directory:
-        paths = write_dataset_files(dataset, FilePath(directory), metadata)
-        # The Parquet files are already compressed, so the zip only stores them.
-        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
-            for path in paths:
-                archive.write(path, arcname=path.name)
+    # The Parquet files are already compressed, so the zip only stores them.
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        archive.writestr(observations.name, observations_with_metadata(observations, metadata))
+        archive.write(locations, arcname=locations.name)
     return Response(
         content=buffer.getvalue(),
         media_type="application/zip",
