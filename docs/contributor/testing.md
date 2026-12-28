@@ -54,6 +54,8 @@ Such tests are not included when running pytest, but included when running `pyte
 
 A test that needs Redis takes the `redis_available` fixture, directly or with `@pytest.mark.usefixtures("redis_available")`. It is skipped when Redis is not running, and it gets the `redis` marker automatically.
 
+A test that needs PostgreSQL takes the `postgres_container` fixture, directly or through `postgres_engine`. The fixture starts PostgreSQL in a Docker container. The test gets the `slow` marker automatically. It is skipped when Docker cannot be reached, and fails when the container does not start.
+
 ## The comprehensive tests
 
 The comprehensive tests are the ones the quick run skips:

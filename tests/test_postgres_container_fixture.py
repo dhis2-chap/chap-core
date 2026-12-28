@@ -24,3 +24,11 @@ def test_postgres_tests_fail_when_the_container_does_not_start(monkeypatch):
     with pytest.raises((RuntimeError, pytest.skip.Exception)) as error:
         postgres_container.start_postgres_container()
     assert error.type is RuntimeError
+
+
+def test_every_test_that_needs_postgres_is_slow(request):
+    """`make test` starts no Postgres container; `make test-all` runs the tests that need one."""
+    needs_postgres = [
+        item for item in request.session.items if "postgres_container" in getattr(item, "fixturenames", ())
+    ]
+    assert all(item.get_closest_marker("slow") for item in needs_postgres)
