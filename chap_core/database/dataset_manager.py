@@ -67,18 +67,26 @@ class DataSetFilesMissingError(FileNotFoundError):
         self.storage_path = storage_path
 
 
+class DataSetWithoutFilesError(RuntimeError):
+    """Raised when reading a stored dataset whose row points at no files; see ``DataSetManager.datasets_without_files``."""
+
+    def __init__(self, dataset_id: int):
+        super().__init__(
+            f"Dataset {dataset_id} has no files: an older version of Chap saved it after the upgrade moved the "
+            "datasets to files, or its file location was cleared. Import it again and delete this one."
+        )
+        self.dataset_id = dataset_id
+
+
 def _observations_path(dataset_id: int, storage_path: str | None) -> Path:
     """A stored dataset's observations file.
 
     Raises:
-        RuntimeError: the dataset is not stored as files; see ``DataSetManager.datasets_without_files``.
+        DataSetWithoutFilesError: the dataset is not stored as files.
         DataSetFilesMissingError: the file is not there.
     """
     if not storage_path:
-        raise RuntimeError(
-            f"Dataset {dataset_id} has no files: an older version of Chap saved it after the upgrade moved the "
-            "datasets to files, or its file location was cleared. Import it again and delete this one."
-        )
+        raise DataSetWithoutFilesError(dataset_id)
     path = dataset_store.observations_file(storage_path)
     if not path.is_file():
         raise DataSetFilesMissingError(dataset_id, storage_path)
