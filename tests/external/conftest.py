@@ -9,6 +9,7 @@ import pytest
 from chap_core.assessment.dataset_splitting import train_test_split_with_weather
 from chap_core.datatypes import ClimateHealthTimeSeries
 from chap_core.file_io.example_data_set import datasets
+from chap_core.models.chapkit_service_manager import find_available_port
 
 # from chap_core.external.models.jax_models.model_spec import NutsParams
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
@@ -126,7 +127,7 @@ server.serve_forever()
 
 
 @pytest.fixture
-def fake_chapkit_service(tmp_path):
+def fake_chapkit_service(tmp_path, monkeypatch):
     """Return a factory that patches Popen in the service manager to launch the fake service.
 
     Each mode is one of ``"flood"`` (healthy, then floods stdout and stderr),
@@ -138,6 +139,12 @@ def fake_chapkit_service(tmp_path):
     ``"starting"`` (never becomes healthy). Given several modes, successive
     launches use them in order and the last one repeats.
     """
+    # Each xdist worker searches its own 100 ports, so two workers cannot pick the same free one at once.
+    worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
+    first_port = 20000 + 100 * worker
+    monkeypatch.setattr(
+        "chap_core.models.chapkit_service_manager.find_available_port", lambda: find_available_port(first_port)
+    )
     script = tmp_path / "fake_chapkit_service.py"
     script.write_text(_FAKE_CHAPKIT_SERVICE)
     real_popen = subprocess.Popen
