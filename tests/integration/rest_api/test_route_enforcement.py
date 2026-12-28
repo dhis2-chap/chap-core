@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chap_core.auth.permissions import Permission
+from chap_core.rest_api import common_routes
 from chap_core.rest_api.app import app
 from chap_core.rest_api.auth import PUBLIC_PATHS
 from chap_core.rest_api.authorization import declared_permissions, served_routes
@@ -53,7 +54,7 @@ CONTRACT = Path(__file__).parents[3] / "docs" / "contributor" / "auth_contract.m
 
 
 @pytest.fixture
-def client(test_orchestrator, monkeypatch, tmp_path):
+def client(test_orchestrator, request_store, monkeypatch, tmp_path):
     tiers = "\n".join(f"    {tier_name(p)}:\n      permissions: [{p.value}]" for p in Permission)
     tokens = "\n".join(
         f"    - {{id: {tier_name(p)}, token_env: CHAP_TEST_{tier_name(p).upper().replace('-', '_')}, tier: {tier_name(p)}}}"
@@ -65,6 +66,8 @@ def client(test_orchestrator, monkeypatch, tmp_path):
     monkeypatch.delenv("CHAP_API_TOKEN", raising=False)
     for permission in Permission:
         monkeypatch.setenv(f"CHAP_TEST_{tier_name(permission).upper().replace('-', '_')}", secret(permission))
+    # Without a Redis server, sending the task retries the connection for 20 seconds.
+    monkeypatch.setattr(common_routes, "check_celery_db_roundtrip", lambda: "ok")
     app.dependency_overrides[get_orchestrator] = lambda: test_orchestrator
     app.dependency_overrides[get_settings] = lambda: WorkerConfig()
     yield TestClient(app, raise_server_exceptions=False)

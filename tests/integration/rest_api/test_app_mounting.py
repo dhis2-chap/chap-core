@@ -63,7 +63,7 @@ class TestCommonEndpoints:
     def test_probe_roundtrip_ok(self, client, monkeypatch):
         from chap_core.rest_api import common_routes
 
-        monkeypatch.setattr(common_routes, "_check_celery_db_roundtrip", lambda: "ok")
+        monkeypatch.setattr(common_routes, "check_celery_db_roundtrip", lambda: "ok")
 
         response = client.get("/health/probe")
 
@@ -76,7 +76,7 @@ class TestCommonEndpoints:
     def test_probe_returns_503_on_roundtrip_failure(self, client, monkeypatch):
         from chap_core.rest_api import common_routes
 
-        monkeypatch.setattr(common_routes, "_check_celery_db_roundtrip", lambda: "error: TimeoutError")
+        monkeypatch.setattr(common_routes, "check_celery_db_roundtrip", lambda: "error: TimeoutError")
 
         response = client.get("/health/probe")
 
