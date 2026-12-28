@@ -246,7 +246,11 @@ class Polygons:
         return features
 
     @classmethod
-    def from_geojson(cls, geojson: dict, id_property: str = "id"):
+    def from_geojson(cls, geojson: dict, id_property: str = "id", skip_without_id: bool = False):
+        """Read a GeoJSON feature collection. A feature without an ``id`` gets its ``id_property`` as id.
+
+        A feature with neither raises, or is left out when ``skip_without_id`` is set.
+        """
         # TODO: check or skip non-Polygon features
         # ...
 
@@ -264,6 +268,12 @@ class Polygons:
         # warn user about skipped features
         if errors:
             logger.warning(f"Skipped {errors} geojson features due to failed validation")
+
+        if skip_without_id:
+            with_id = [feat for feat in features if feat.id or (feat.properties or {}).get(id_property) is not None]
+            if len(with_id) < len(features):
+                logger.warning(f"Skipped {len(features) - len(with_id)} geojson features without an id")
+            features = with_id
 
         # create pydantic feature collection and add ids
         feature_collection = DFeatureCollectionModel(type="FeatureCollection", features=features)
