@@ -1224,6 +1224,7 @@ def get_dataset_files(
     The files are in the format ``POST /v1/crud/datasets/files`` imports, with the dataset's name,
     target column, masked ranges and data sources in the observations file's ``chap.*`` metadata,
     so the two files import back to the same dataset when they are within the upload's limits.
+    The import refuses a dataset with no observations, and rejects locations without a polygon.
     404 if the dataset id is unknown.
     """
     stored = session.get(DataSet, dataset_id)
