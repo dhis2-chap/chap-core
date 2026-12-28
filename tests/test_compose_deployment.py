@@ -4,8 +4,10 @@ Health is checked as reachable at runtime, not declared in compose: chap and wor
 theirs from the image, so a compose-only assertion would miss a worker shipped with none.
 """
 
+import os
 import pathlib
 import re
+import subprocess
 
 import pytest
 import yaml
@@ -213,6 +215,34 @@ def test_worker_volumes_get_the_right_owner_before_the_worker_starts(compose_fil
     )
     for source in ("image", "build"):
         assert init.get(source) == worker.get(source), f"{compose_file}: both must have the same chap user"
+
+
+@pytest.mark.parametrize("compose_file", BASE_COMPOSE_FILES)
+@pytest.mark.parametrize(("unwritable", "exit_code"), [(None, 0), ("datasets", 1)])
+def test_worker_init_fails_when_a_volume_keeps_its_owner(compose_file, unwritable, exit_code, tmp_path):
+    """The worker only waits for the exit code, so a volume it cannot write must not end in a 0."""
+    data, commands = tmp_path / "data", tmp_path / "bin"
+    commands.mkdir()
+    for volume in ("datasets", "logs"):
+        (data / volume).mkdir(parents=True)
+    # The volumes belong to 1002 and the chap user is 1000; `find` stands in for the chown.
+    stubs = {"stat": "echo 1002:1002", "id": "echo 1000", "find": f'case "$1" in */{unwritable}/) exit 1;; esac'}
+    for name, body in stubs.items():
+        (commands / name).write_text(f"#!/bin/sh\n{body}\n")
+        (commands / name).chmod(0o755)
+    shell, flag, script = _services(compose_file)["worker-init"]["command"]
+    script = script.replace("$$", "$").replace("/data/", f"{data}/")
+
+    result = subprocess.run(
+        [shell, flag, script],
+        env={"PATH": f"{commands}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == exit_code, result.stderr
+    assert f"giving {data}/logs/ to the chap user" in result.stdout, "a failure must not skip the other volumes"
+    assert (f"could not change the owner of {data}/{unwritable}/" in result.stderr) == bool(exit_code)
 
 
 @pytest.mark.parametrize("compose_file", MODEL_OVERLAY_FILES + ["compose.override.yml.example"])
