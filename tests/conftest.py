@@ -108,6 +108,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 GITHUB_CACHE_DIR = Path(__file__).parent / ".github_cache"
+CHAP_CORE_MASTER_URL = "https://raw.githubusercontent.com/dhis2-chap/chap-core/master/"
 
 
 def _cache_key(url: str) -> str:
@@ -170,6 +171,9 @@ def _cache_github_fetches():
     def cached_pooch_retrieve(url, known_hash, **kwargs):
         if not (isinstance(url, str) and "github" in url):
             return original_pooch_retrieve(url, known_hash, **kwargs)
+        # A file of this repo is in the checkout, so the tests do not need GitHub for it.
+        if url.startswith(CHAP_CORE_MASTER_URL):
+            return str(Path(__file__).parent.parent / url.removeprefix(CHAP_CORE_MASTER_URL))
 
         key = _cache_key(url)
         # Preserve the original filename extension
