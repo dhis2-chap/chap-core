@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -84,6 +85,30 @@ class TestCommonEndpoints:
         body = response.json()
         assert body["status"] == "unhealthy"
         assert body["checks"]["celery_db_roundtrip"] == "error: TimeoutError"
+
+    @pytest.mark.parametrize("redis_is_up", [False, True])
+    def test_probe_returns_503_when_its_task_cannot_be_sent(self, client, monkeypatch, redis_is_up):
+        from chap_core.rest_api import common_routes
+
+        sent = []
+
+        def ping():
+            if not redis_is_up:
+                raise ConnectionError
+
+        def send_task(name):
+            sent.append(name)
+            raise RuntimeError("Retry limit exceeded")
+
+        monkeypatch.setattr(common_routes, "load_redis", lambda: SimpleNamespace(ping=ping))
+        monkeypatch.setattr(common_routes.celery_app, "send_task", send_task)
+
+        response = client.get("/health/probe")
+
+        assert response.status_code == 503
+        error = "error: RuntimeError" if redis_is_up else "error: ConnectionError"
+        assert response.json() == {"status": "unhealthy", "checks": {"celery_db_roundtrip": error}}
+        assert bool(sent) == redis_is_up, "without Redis, sending the task takes about 20 seconds to fail"
 
     def test_root_system_info_endpoint(self, client):
         response = client.get("/system/info")

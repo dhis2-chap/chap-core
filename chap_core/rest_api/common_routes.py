@@ -141,7 +141,15 @@ def _check_celery_db_roundtrip() -> str:
     Slower than `_check_celery` (which only confirms worker liveness); intended
     for the on-demand `/health/probe` endpoint, not for hot-path readiness.
     """
-    result = celery_app.send_task("chap.db_roundtrip")
+    # Without Redis, sending the task retries the connection for about 20 seconds.
+    redis_status = _check_redis()
+    if redis_status != "ok":
+        return redis_status
+    try:
+        result = celery_app.send_task("chap.db_roundtrip")
+    except Exception as exc:
+        logger.warning("Health probe could not send its task", exc_info=True)
+        return f"error: {exc.__class__.__name__}"
     try:
         try:
             reply = result.get(timeout=2.0, propagate=False)
@@ -212,7 +220,8 @@ async def readiness() -> Response:
         "- Worker pickup and execution\n"
         "- Worker → DB read\n"
         "- Result backend write/read\n\n"
-        "Slower than `/health/ready` (tens of ms when healthy, up to 2s on timeout). "
+        "Slower than `/health/ready` (tens of ms when healthy, up to 2s on timeout, "
+        "about 5s when Redis is down). "
         "**Not** intended for Kubernetes readiness probes — use this from dashboards or "
         "on-demand ops checks."
     ),
