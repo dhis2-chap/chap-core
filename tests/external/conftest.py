@@ -1,4 +1,5 @@
 import os
+import socket
 import subprocess
 import sys
 from unittest.mock import patch
@@ -125,8 +126,20 @@ server.serve_forever()
 """
 
 
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 @pytest.fixture
-def fake_chapkit_service(tmp_path):
+def free_ports(monkeypatch):
+    """Let the operating system choose the port. The search from 8001 gives tests that run at once the same port."""
+    monkeypatch.setattr("chap_core.models.chapkit_service_manager.find_available_port", _free_port)
+
+
+@pytest.fixture
+def fake_chapkit_service(tmp_path, free_ports):
     """Return a factory that patches Popen in the service manager to launch the fake service.
 
     Each mode is one of ``"flood"`` (healthy, then floods stdout and stderr),
@@ -209,7 +222,7 @@ if args[0] == "run":
 
 
 @pytest.fixture
-def fake_docker(tmp_path, monkeypatch):
+def fake_docker(tmp_path, monkeypatch, free_ports):
     """A `docker` on PATH for an amd64-only image: the first pull fails without --platform, and `run`
     serves a healthy chapkit /health endpoint on the published port. Returns the file of its calls."""
     bin_dir = tmp_path / "bin"
