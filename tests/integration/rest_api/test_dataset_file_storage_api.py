@@ -21,6 +21,7 @@ from chap_core.database.dataset_tables import DataSet, Observation
 from chap_core.file_io.dataset_files import read_metadata
 from chap_core.rest_api.job_registry import job_name_for, json_args, json_kwargs, resolve_job
 from chap_core.rest_api.v1.routers import analytics
+from tests.dataset_rows import move_all
 from tests.integration.rest_api.db_endpoint_helpers import client
 
 SAMPLES = Path(__file__).parents[3] / "example_data" / "chap_test_data"
@@ -154,3 +155,31 @@ def test_the_api_answers_the_same_for_an_upload_moved_from_rows(import_worker, c
                     body_moved.pop(key, None)
                     body_files.pop(key, None)
             assert body_files == body_moved, path
+
+
+def test_a_dataset_without_observations_downloads_as_files(clean_engine, dependency_overrides):
+    with Session(clean_engine) as session:
+        dataset = DataSet(name="empty", covariates=["disease_cases"])
+        session.add(dataset)
+        session.commit()
+        move_all(session)
+        dataset_id = dataset.id
+
+    response = client.get(f"/v1/crud/datasets/{dataset_id}/files")
+
+    assert response.status_code == 200, response.text
+    observations = _zip_frames(response.content)["observations.parquet"]
+    assert observations.empty
+    assert list(observations.columns) == ["location", "time_period", "disease_cases"]
+
+
+def test_the_download_answers_410_when_the_locations_file_is_missing(import_worker, clean_engine, dataset_file_storage):
+    dataset_id = _upload(import_worker, DATASETS[0])
+    with Session(clean_engine) as session:
+        dataset = session.get(DataSet, dataset_id)
+        assert dataset is not None and dataset.storage_path is not None
+        (dataset_file_storage / dataset.storage_path / "locations.parquet").unlink()
+
+    response = client.get(f"/v1/crud/datasets/{dataset_id}/files")
+
+    assert response.status_code == 410, response.text
