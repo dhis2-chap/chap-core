@@ -67,7 +67,7 @@ def client(test_orchestrator, request_store, monkeypatch, tmp_path):
     for permission in Permission:
         monkeypatch.setenv(f"CHAP_TEST_{tier_name(permission).upper().replace('-', '_')}", secret(permission))
     # Without a Redis server, sending the task retries the connection for 20 seconds.
-    monkeypatch.setattr(common_routes, "_check_celery_db_roundtrip", lambda: "ok")
+    monkeypatch.setattr(common_routes, "check_celery_db_roundtrip", lambda: "ok")
     app.dependency_overrides[get_orchestrator] = lambda: test_orchestrator
     app.dependency_overrides[get_settings] = lambda: WorkerConfig()
     yield TestClient(app, raise_server_exceptions=False)

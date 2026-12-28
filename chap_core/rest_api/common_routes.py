@@ -134,7 +134,7 @@ def _check_celery() -> str:
         return f"error: {exc.__class__.__name__}"
 
 
-def _check_celery_db_roundtrip() -> str:
+def check_celery_db_roundtrip() -> str:
     """End-to-end probe: dispatch `chap.db_roundtrip`, wait for the reply.
 
     Verifies the full API → broker → worker → DB → result-backend → API path.
@@ -226,7 +226,7 @@ async def readiness() -> Response:
     },
 )
 async def deep_probe() -> Response:
-    roundtrip = await to_thread.run_sync(_check_celery_db_roundtrip, limiter=HEALTH_CHECK_LIMITER)
+    roundtrip = await to_thread.run_sync(check_celery_db_roundtrip, limiter=HEALTH_CHECK_LIMITER)
     healthy = roundtrip == "ok"
     body = ReadinessResponse(
         status="success" if healthy else "unhealthy",
