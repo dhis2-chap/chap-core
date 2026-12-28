@@ -319,7 +319,9 @@ class DataSetManager(DbManager[DataSet]):
         """Attach the dataset's polygons, which stay in the ``geojson`` column for now."""
         if dataset.geojson:
             logger.info(f"Loading polygons from geojson for dataset id {dataset.id}")
-            new_dataset.set_polygons(Polygons.from_geojson(json.loads(dataset.geojson), id_property="district").data)
+            # An import can store a feature without an id. It belongs to no location, so the others still load.
+            polygons = Polygons.from_geojson(json.loads(dataset.geojson), id_property="district", skip_without_id=True)
+            new_dataset.set_polygons(polygons.data)
         return cast("_DataSet", new_dataset)
 
     def find_by_name(self, dataset_name: str) -> DataSet | None:

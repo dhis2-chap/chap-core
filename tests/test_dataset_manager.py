@@ -1,6 +1,7 @@
 """Tests for DataSetManager observation filtering and the flat-frame converter."""
 
 import dataclasses
+import json
 import math
 from pathlib import Path
 
@@ -235,6 +236,20 @@ def test_to_dataset_period_range_and_org_unit_compose(manager, dataset_id):
     dataset = manager.to_dataset(dataset_id, period_range=(start, end), org_units=[org_unit])
     assert list(dataset.locations()) == [org_unit]
     assert len(dataset.period_range) == len([p for p in all_periods if start <= p <= end])
+
+
+@pytest.mark.parametrize("properties", [None, {}, {"name": "no id"}])
+def test_a_dataset_loads_when_a_feature_has_no_id(manager, health_population_data, properties):
+    locations = [str(location) for location in health_population_data.locations()]
+    without_id = {"type": "Feature", "properties": properties, "geometry": None}
+    features = [without_id, *({"type": "Feature", "id": id_, "properties": {}, "geometry": None} for id_ in locations)]
+    geojson = json.dumps({"type": "FeatureCollection", "features": features})
+    dataset_id = manager.save_dataset(DataSetCreateInfo(name="no id"), health_population_data, geojson)
+
+    dataset = manager.to_dataset(dataset_id)
+
+    assert list(dataset.locations()) == locations
+    assert [feature.id for feature in dataset.polygons.features] == locations
 
 
 def test_save_dataset_from_csv_with_geojson_loads_polygons(manager):

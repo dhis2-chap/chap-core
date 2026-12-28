@@ -1,6 +1,9 @@
 import tempfile
 import json
 import pathlib
+
+import pytest
+
 from chap_core.geometry import Polygons
 from chap_core.geoutils import simplify_topology, render
 
@@ -13,6 +16,14 @@ def test_to_from_geojson_file(data_path):
         polygons2 = Polygons.from_file(f.name)
 
         assert polygons2 == polygons
+
+
+def test_a_feature_without_an_id_raises_by_default():
+    """The CLI relies on this: a wrong id property must not leave the dataset without polygons."""
+    geojson = {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {}, "geometry": None}]}
+    with pytest.raises(KeyError):
+        Polygons.from_geojson(geojson)
+    assert len(Polygons.from_geojson(geojson, skip_without_id=True)) == 0
 
 
 def test_simplify_polygons(data_path, output_path):
