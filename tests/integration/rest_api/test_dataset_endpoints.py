@@ -589,6 +589,20 @@ def test_add_csv_dataset_rejects_the_mask_indicator(dependency_overrides, data_p
     assert len(client.get("/v1/crud/datasets").json()) == n_datasets
 
 
+def test_add_csv_dataset_rejects_files_where_no_location_has_a_polygon(dependency_overrides, data_path):
+    geojson = json.loads((data_path / "vietnam_monthly.geojson").read_text())
+    for number, feature in enumerate(geojson["features"]):
+        feature["id"] = str(number)
+    n_datasets = len(client.get("/v1/crud/datasets").json())
+    with open(data_path / "vietnam_monthly.csv", "rb") as csv_data:
+        response = client.post(
+            "/v1/crud/datasets/csvFile", files={"csv_file": csv_data, "geojson_file": json.dumps(geojson).encode()}
+        )
+    assert response.status_code == 400, response.text
+    assert "['0', '1', '2', '3', '4']" in response.json()["detail"]
+    assert len(client.get("/v1/crud/datasets").json()) == n_datasets
+
+
 def test_make_dataset_dry_run(dependency_overrides, dataset_make_request, org_units):
     response = client.post("/v1/analytics/make-dataset?dryRun=true", json=dataset_make_request.model_dump())
     assert response.status_code == 200, response.json()

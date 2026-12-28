@@ -1133,7 +1133,8 @@ def create_dataset_csv(
     Use this when you have the files on disk and do not want to round-trip them
     through DHIS2 or the JSON import endpoints. Inserts inline — no background job —
     and returns the new dataset id immediately. The dataset has no masked ranges;
-    a CSV with a ``target_masked`` column gets a 422. Every numeric column besides
+    a CSV with a ``target_masked`` column gets a 422, and files where no location has a
+    polygon get a 400. Every numeric column besides
     ``time_period`` and ``location`` is stored; text columns such as ``parent`` are ignored.
     The optional ``targetColumn`` form field selects the target (default ``disease_cases``)
     and must name a stored column.
@@ -1146,6 +1147,15 @@ def create_dataset_csv(
     dataset: InMemoryDataSet = InMemoryDataSet.from_pandas(frame.drop(columns=text_columns))
     require_target_column(target_column, dataset.field_names())
     features = Polygons.from_geojson(json.load(geojson_file.file), id_property="NAME_1").feature_collection()
+    locations = [str(location) for location in dataset.locations()]
+    polygon_ids = [feature.id for feature in features.features]
+    if not set(locations) & set(polygon_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="No location in the CSV file has a polygon in the GeoJSON file. "
+            f"The first locations in the CSV file: {locations[:5]}. "
+            f"The first ids in the GeoJSON file: {polygon_ids[:5]}. The id of a feature must be text.",
+        )
     dataset_id = DataSetManager(session).save_dataset(
         DataSetCreateInfo(name="csv_file", target_column=target_column),
         dataset,
