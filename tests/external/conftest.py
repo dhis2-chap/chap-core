@@ -127,7 +127,17 @@ server.serve_forever()
 
 
 @pytest.fixture
-def fake_chapkit_service(tmp_path, monkeypatch):
+def worker_ports(monkeypatch):
+    """Search a range of 100 ports for each xdist worker, so two workers cannot pick the same free port at once."""
+    worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
+    first_port = 20000 + 100 * worker
+    monkeypatch.setattr(
+        "chap_core.models.chapkit_service_manager.find_available_port", lambda: find_available_port(first_port)
+    )
+
+
+@pytest.fixture
+def fake_chapkit_service(tmp_path, worker_ports):
     """Return a factory that patches Popen in the service manager to launch the fake service.
 
     Each mode is one of ``"flood"`` (healthy, then floods stdout and stderr),
@@ -139,12 +149,6 @@ def fake_chapkit_service(tmp_path, monkeypatch):
     ``"starting"`` (never becomes healthy). Given several modes, successive
     launches use them in order and the last one repeats.
     """
-    # Each xdist worker searches its own 100 ports, so two workers cannot pick the same free one at once.
-    worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
-    first_port = 20000 + 100 * worker
-    monkeypatch.setattr(
-        "chap_core.models.chapkit_service_manager.find_available_port", lambda: find_available_port(first_port)
-    )
     script = tmp_path / "fake_chapkit_service.py"
     script.write_text(_FAKE_CHAPKIT_SERVICE)
     real_popen = subprocess.Popen
@@ -216,7 +220,7 @@ if args[0] == "run":
 
 
 @pytest.fixture
-def fake_docker(tmp_path, monkeypatch):
+def fake_docker(tmp_path, monkeypatch, worker_ports):
     """A `docker` on PATH for an amd64-only image: the first pull fails without --platform, and `run`
     serves a healthy chapkit /health endpoint on the published port. Returns the file of its calls."""
     bin_dir = tmp_path / "bin"
