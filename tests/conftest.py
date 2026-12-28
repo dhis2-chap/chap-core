@@ -92,17 +92,21 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
-    config.addinivalue_line("markers", "slow: mark a test as a slow test.")
+    config.addinivalue_line(
+        "markers", "slow: mark a test as a slow test. Set on every test that uses postgres_container."
+    )
     config.addinivalue_line("markers", "redis: the test needs Redis. Set on every test that uses redis_available.")
 
 
-# tryfirst so the redis marker is set before pytest applies -m.
+# tryfirst so the redis and slow markers are set before pytest applies -m.
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     skip_slow = None if config.getoption("--run-slow") else pytest.mark.skip(reason="need --run-slow option to run")
     for item in items:
         if "redis_available" in getattr(item, "fixturenames", ()):
             item.add_marker(pytest.mark.redis)
+        if "postgres_container" in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.slow)
         if skip_slow and "slow" in item.keywords:
             item.add_marker(skip_slow)
 
@@ -533,15 +537,9 @@ def engine():
 @pytest.fixture(scope="module")
 def postgres_container():
     """A PostgreSQL testcontainer, for code paths that only run on Postgres. Skips without Docker."""
-    try:
-        from testcontainers.postgres import PostgresContainer
-    except ImportError:
-        pytest.skip("testcontainers[postgres] not installed")
-    try:
-        container = PostgresContainer("postgres:17-alpine")
-        container.start()
-    except Exception as e:
-        pytest.skip(f"Docker not available: {e}")
+    from tests.postgres_container import start_postgres_container
+
+    container = start_postgres_container()
     yield container
     container.stop()
 
