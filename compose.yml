@@ -67,12 +67,18 @@ services:
       - sh
       - -c
       - |
+        failed=0
         for dir in /data/*/; do
           [ "$$(stat -c %u:%g "$$dir")" = "$$(id -u chap):$$(id -g chap)" ] && continue
           echo "giving $$dir to the chap user"
-          # Contents first, so an interrupted run is found again by the check above
-          find "$$dir" -xdev -depth -exec chown -h chap:chap {} + || echo "could not change the owner of $$dir"
+          # The folder itself last and only when its contents succeed, so the check above finds an
+          # interrupted or failed run again
+          find "$$dir" -xdev -mindepth 1 -exec chown -h chap:chap {} + && chown -h chap:chap "$$dir" || {
+            echo "could not change the owner of $$dir, so the worker is not started" >&2
+            failed=1
+          }
         done
+        exit $$failed
     network_mode: none
     read_only: true
     security_opt:
