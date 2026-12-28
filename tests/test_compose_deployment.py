@@ -221,17 +221,24 @@ def test_worker_volumes_get_the_right_owner_before_the_worker_starts(compose_fil
 @pytest.mark.parametrize(("unwritable", "exit_code"), [(None, 0), ("datasets", 1)])
 def test_worker_init_fails_when_a_volume_keeps_its_owner(compose_file, unwritable, exit_code, tmp_path):
     """The worker only waits for the exit code, so a volume it cannot write must not end in a 0, on any start."""
-    data, commands = tmp_path / "data", tmp_path / "bin"
+    data, commands, changed = tmp_path / "data", tmp_path / "bin", tmp_path / "changed"
     commands.mkdir()
+    changed.touch()
     for volume in ("datasets", "logs"):
         (data / volume).mkdir(parents=True)
-    # The volumes belong to 1002 and the chap user is 1000. `find` stands in for the chown of the
-    # contents, and a volume whose own folder was given to the chap user holds a file named `owned`.
+        (data / volume / "file").touch()
+    if unwritable:
+        (data / unwritable / "stuck").touch()
+    # Everything belongs to 1002 and the chap user is 1000. `chown` writes what it changes to a list,
+    # and like the real one it changes the other paths when it cannot change the file named `stuck`.
     stubs = {
-        "stat": 'if [ -e "$3/owned" ]; then echo 1000:1000; else echo 1002:1002; fi',
+        "stat": f'if grep -qxF "$3" "{changed}"; then echo 1000:1000; else echo 1002:1002; fi',
         "id": "echo 1000",
-        "find": f'case "$1" in */{unwritable}/) exit 1;; esac',
-        "chown": 'touch "$3/owned"',
+        "chown": f"""shift 2; status=0
+for path in "$@"; do
+  case "$path" in */stuck) status=1;; *) echo "$path" >> "{changed}";; esac
+done
+exit $status""",
     }
     for name, body in stubs.items():
         (commands / name).write_text(f"#!/bin/sh\n{body}\n")
