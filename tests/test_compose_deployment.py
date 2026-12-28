@@ -220,29 +220,33 @@ def test_worker_volumes_get_the_right_owner_before_the_worker_starts(compose_fil
 @pytest.mark.parametrize("compose_file", BASE_COMPOSE_FILES)
 @pytest.mark.parametrize(("unwritable", "exit_code"), [(None, 0), ("datasets", 1)])
 def test_worker_init_fails_when_a_volume_keeps_its_owner(compose_file, unwritable, exit_code, tmp_path):
-    """The worker only waits for the exit code, so a volume it cannot write must not end in a 0."""
+    """The worker only waits for the exit code, so a volume it cannot write must not end in a 0, on any start."""
     data, commands = tmp_path / "data", tmp_path / "bin"
     commands.mkdir()
     for volume in ("datasets", "logs"):
         (data / volume).mkdir(parents=True)
-    # The volumes belong to 1002 and the chap user is 1000; `find` stands in for the chown.
-    stubs = {"stat": "echo 1002:1002", "id": "echo 1000", "find": f'case "$1" in */{unwritable}/) exit 1;; esac'}
+    # The volumes belong to 1002 and the chap user is 1000. `find` stands in for the chown of the
+    # contents, and a volume whose own folder was given to the chap user holds a file named `owned`.
+    stubs = {
+        "stat": 'if [ -e "$3/owned" ]; then echo 1000:1000; else echo 1002:1002; fi',
+        "id": "echo 1000",
+        "find": f'case "$1" in */{unwritable}/) exit 1;; esac',
+        "chown": 'touch "$3/owned"',
+    }
     for name, body in stubs.items():
         (commands / name).write_text(f"#!/bin/sh\n{body}\n")
         (commands / name).chmod(0o755)
     shell, flag, script = _services(compose_file)["worker-init"]["command"]
     script = script.replace("$$", "$").replace("/data/", f"{data}/")
 
-    result = subprocess.run(
-        [shell, flag, script],
-        env={"PATH": f"{commands}{os.pathsep}{os.environ['PATH']}"},
-        capture_output=True,
-        text=True,
-    )
+    env = {"PATH": f"{commands}{os.pathsep}{os.environ['PATH']}"}
+    first, second = (subprocess.run([shell, flag, script], env=env, capture_output=True, text=True) for _ in range(2))
 
-    assert result.returncode == exit_code, result.stderr
-    assert f"giving {data}/logs/ to the chap user" in result.stdout, "a failure must not skip the other volumes"
-    assert (f"could not change the owner of {data}/{unwritable}/" in result.stderr) == bool(exit_code)
+    assert f"giving {data}/logs/ to the chap user" in first.stdout, "a failure must not skip the other volumes"
+    assert "logs" not in second.stdout, "a volume with the right owner is left alone"
+    for result in (first, second):
+        assert result.returncode == exit_code, result.stderr
+        assert (f"could not change the owner of {data}/{unwritable}/" in result.stderr) == bool(exit_code)
 
 
 @pytest.mark.parametrize("compose_file", MODEL_OVERLAY_FILES + ["compose.override.yml.example"])
