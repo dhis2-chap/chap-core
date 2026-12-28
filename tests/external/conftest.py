@@ -1,4 +1,5 @@
 import os
+import socket
 import subprocess
 import sys
 from unittest.mock import patch
@@ -9,7 +10,6 @@ import pytest
 from chap_core.assessment.dataset_splitting import train_test_split_with_weather
 from chap_core.datatypes import ClimateHealthTimeSeries
 from chap_core.file_io.example_data_set import datasets
-from chap_core.models.chapkit_service_manager import find_available_port
 
 # from chap_core.external.models.jax_models.model_spec import NutsParams
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
@@ -126,18 +126,20 @@ server.serve_forever()
 """
 
 
-@pytest.fixture
-def worker_ports(monkeypatch):
-    """Search a range of 100 ports for each xdist worker, so two workers cannot pick the same free port at once."""
-    worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
-    first_port = 20000 + 100 * worker
-    monkeypatch.setattr(
-        "chap_core.models.chapkit_service_manager.find_available_port", lambda: find_available_port(first_port)
-    )
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 @pytest.fixture
-def fake_chapkit_service(tmp_path, worker_ports):
+def free_ports(monkeypatch):
+    """Let the operating system choose the port. The search from 8001 gives tests that run at once the same port."""
+    monkeypatch.setattr("chap_core.models.chapkit_service_manager.find_available_port", _free_port)
+
+
+@pytest.fixture
+def fake_chapkit_service(tmp_path, free_ports):
     """Return a factory that patches Popen in the service manager to launch the fake service.
 
     Each mode is one of ``"flood"`` (healthy, then floods stdout and stderr),
@@ -220,7 +222,7 @@ if args[0] == "run":
 
 
 @pytest.fixture
-def fake_docker(tmp_path, monkeypatch, worker_ports):
+def fake_docker(tmp_path, monkeypatch, free_ports):
     """A `docker` on PATH for an amd64-only image: the first pull fails without --platform, and `run`
     serves a healthy chapkit /health endpoint on the published port. Returns the file of its calls."""
     bin_dir = tmp_path / "bin"
