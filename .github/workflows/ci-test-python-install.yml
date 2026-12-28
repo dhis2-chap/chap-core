@@ -69,6 +69,15 @@ jobs:
       - name: Install the project
         if: needs.changes.outputs.tests == 'true'
         run: uv sync --dev
+      # The tests read MLproject files of models from GitHub, which sometimes answers 503. Each address
+      # has a fixed commit, so a file never changes. The key covers the files that hold the addresses.
+      - name: Cache the MLproject files
+        if: needs.changes.outputs.tests == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tests/.github_cache/mlproject
+          key: mlproject-${{ hashFiles('config/configured_models/*.yaml', 'tests/test_database.py') }}
+          restore-keys: mlproject-
       - name: Run pytest
         if: needs.changes.outputs.tests == 'true'
         run: |
