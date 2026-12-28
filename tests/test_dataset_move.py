@@ -163,7 +163,6 @@ def test_running_the_move_again_moves_nothing(engine):
         assert _dataset(session, dataset_id).storage_path == storage_path
 
 
-@pytest.mark.slow
 def test_a_dataset_moves_on_postgres(postgres_engine, health_population_data, move_to_rows):
     with Session(postgres_engine) as session:
         dataset_id = DataSetManager(session).save_dataset(DataSetCreateInfo(name="pg"), health_population_data, None)

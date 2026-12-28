@@ -533,15 +533,9 @@ def engine():
 @pytest.fixture(scope="module")
 def postgres_container():
     """A PostgreSQL testcontainer, for code paths that only run on Postgres. Skips without Docker."""
-    try:
-        from testcontainers.postgres import PostgresContainer
-    except ImportError:
-        pytest.skip("testcontainers[postgres] not installed")
-    try:
-        container = PostgresContainer("postgres:17-alpine")
-        container.start()
-    except Exception as e:
-        pytest.skip(f"Docker not available: {e}")
+    from tests.postgres_container import start_postgres_container
+
+    container = start_postgres_container()
     yield container
     container.stop()
 

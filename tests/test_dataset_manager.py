@@ -38,7 +38,6 @@ def test_save_dataset_is_not_created_manually_by_default(manager, dataset_id):
     assert not manager.session.get(DataSet, dataset_id).created_manually
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("org_units", [None, ["FRmrFTE63D0"]])
 def test_feature_values_on_postgres_matches_stored_observations(postgres_engine, health_population_data, org_units):
     with Session(postgres_engine) as session:

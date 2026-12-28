@@ -682,7 +682,6 @@ def test_target_column_migration_preserves_and_separates_specifications(engine):
     command.upgrade(cfg, "head")
 
 
-@pytest.mark.slow
 def test_prediction_alert_policy_migration_clears_startup_placeholders(engine, signal_prediction):
     from alembic import command
 
@@ -760,7 +759,6 @@ def test_alert_policy_output_codes_migration(engine, signal_prediction, generic_
 SIGNAL_RENAME_REVISION = "a1c3e5f70926"
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("startup_ran_first", [False, True])
 def test_signal_rename_preserves_records_and_reverses(engine, legacy_signal_database, startup_ran_first):
     from alembic import command
@@ -805,7 +803,6 @@ def test_signal_rename_preserves_records_and_reverses(engine, legacy_signal_data
     command.upgrade(cfg, SIGNAL_RENAME_REVISION)
 
 
-@pytest.mark.slow
 def test_signal_rename_is_skipped_when_the_new_tables_hold_data(engine, legacy_signal_database):
     """Startup must survive a database that has rows under both the old and the new names."""
     from alembic import command
@@ -848,7 +845,6 @@ def _start_older_release(conn, store_a_policy: bool) -> None:
         conn.execute(sa.text("INSERT INTO alertpolicy (name) VALUES ('stored by the older release')"))
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("older_release_stored_rows", [False, True])
 def test_signal_rename_reverses_after_an_older_release_started_first(
     engine, legacy_signal_database, older_release_stored_rows
@@ -951,7 +947,6 @@ def _forget_stored_datasets(engine):
         conn.execute(sa.text("UPDATE dataset SET storage_path = NULL"))
 
 
-@pytest.mark.slow
 def test_upgrading_moves_datasets_stored_as_rows_to_files(engine):
     """A database from before file storage is upgraded with its datasets moved, ids kept and rows deleted."""
     import pyarrow.parquet as pq
@@ -1000,7 +995,6 @@ def test_upgrading_moves_datasets_stored_as_rows_to_files(engine):
         conn.execute(sa.text("DELETE FROM dataset"))
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("failure", ["not_committed", "committed_but_raised", "database_unreachable_after"])
 def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monkeypatch, caplog, failure):
     """A retried startup must not leave a full set of dataset folders behind for every failed commit.
@@ -1064,7 +1058,6 @@ def test_startup_removes_the_folders_of_a_move_whose_commit_failed(engine, monke
         conn.execute(sa.text("DELETE FROM dataset"))
 
 
-@pytest.mark.slow
 def test_startup_moves_the_datasets_of_a_database_from_before_alembic(engine, monkeypatch, caplog):
     """The generic migration fills the new text columns with '', which must not count as moved."""
     from chap_core.database import dataset_store
@@ -1145,7 +1138,6 @@ def test_the_wait_for_the_migration_is_logged_again_with_the_reason(monkeypatch,
     assert caplog.text.count("Waiting for the API") == 1
 
 
-@pytest.mark.slow
 def test_startup_keeps_the_logging_chap_set_up(engine, monkeypatch, caplog):
     """The migrations must not apply alembic.ini's logging, which would hide what startup logs after them."""
     import logging
