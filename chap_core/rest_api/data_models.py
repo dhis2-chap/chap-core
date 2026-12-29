@@ -155,7 +155,11 @@ class ImportSummaryResponse(DBModel):
     """Result of a dataset import: how many rows landed, how many were rejected, and why."""
 
     id: str | None = Field(
-        description="Identifier of the imported dataset; `None` if the import was rejected outright."
+        description="Id of the job that stores the dataset; `None` for a dry run and when no job is needed."
+    )
+    dataset_id: int | None = Field(
+        default=None,
+        description="Id of the new dataset when it is already stored, as after an upload of files; otherwise `None`.",
     )
     imported_count: int = Field(description="Number of observations that were successfully imported.")
     rejected: list[ValidationError] = Field(description="One row per rejected observation, with the reason.")

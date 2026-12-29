@@ -50,7 +50,6 @@ from chap_core.database.tables import (
     is_not_baseline_backtest,
 )
 from chap_core.datatypes import create_tsdataclass
-from chap_core.file_io.dataset_files import DatasetFileMetadata
 from chap_core.hpo.search_space import search_space_errors, search_space_from_config
 from chap_core.i18n import gettext
 from chap_core.rest_api.authorization import ensure, require
@@ -129,23 +128,29 @@ def make_dataset(
     ``maskedRanges`` deletes data: ``disease_cases`` inside the ranges is stored as empty
     and the submitted values are not kept. They cannot be recovered or unmasked later.
     """
-    return import_dataset(request, original_request, dry_run)
+    return _queue_import(request, original_request, dry_run)
 
 
-def import_dataset(
-    request: DatasetMakeRequest,
-    original_request: dict,
-    dry_run: bool,
-    file_metadata: DatasetFileMetadata | None = None,
-) -> ImportSummaryResponse:
-    """Validate the observations and polygons, then queue the import unless this is a dry run.
+def read_dataset_to_import(
+    request: DatasetMakeRequest, dry_run: bool
+) -> tuple[list[str], DataSet, list[ValidationError]]:
+    """The feature names, the dataset to store and the rejected locations of an import.
 
-    Shared by make-dataset and the file upload, so both validate, reject and store the same way.
-    ``original_request`` is what the job keeps as its request, so it must not hold more than the caller sent.
-    ``file_metadata`` is that of an uploaded file, for the details that ``request`` has no field for.
+    Shared by make-dataset and the file upload, so both check and reject the same way.
     """
     feature_names, provided_data, rejections = _read_and_validate_dataset(request, dry_run)
     check_masked_ranges_match(request.masked_ranges, provided_data, request.target_column)
+    if provided_data.locations():
+        try:
+            period_type_of(provided_data.period_range[0])
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=f"{e}. Use months or weeks.") from e
+    return feature_names, provided_data, rejections
+
+
+def _queue_import(request: DatasetMakeRequest, original_request: dict, dry_run: bool) -> ImportSummaryResponse:
+    """Check the observations and polygons, then queue the import unless this is a dry run."""
+    feature_names, provided_data, rejections = read_dataset_to_import(request, dry_run)
     imported_count = len(list(provided_data.locations()))
     if dry_run:
         return ImportSummaryResponse(id=None, imported_count=imported_count, rejected=rejections)
@@ -160,7 +165,6 @@ def import_dataset(
         data_sources=request.data_sources,
         masked_ranges=request.masked_ranges,
         target_column=request.target_column,
-        file_metadata=file_metadata,
         **{
             JOB_REQUEST_KW: original_request,
             JOB_TYPE_KW: JobType.DATASET,

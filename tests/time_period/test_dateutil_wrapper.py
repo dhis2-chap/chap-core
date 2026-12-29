@@ -396,3 +396,17 @@ def test_from_strings_gives_a_fresh_range_when_the_same_periods_repeat():
     assert second[0] == first[0] and second[-1] == first[-1]
     assert list(second_missing) == [2]
     assert len(PeriodRange.from_strings(periods[:2])) == 2
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (Month(2020, 11), Month(2021, 2), ("202011", "202012", "202101", "202102")),
+        (Week(2020, 52), Week(2021, 1), ("2020W52", "2020W53", "2021W01")),
+        (Year(2020), Year(2021), ("2020", "2021")),
+    ],
+)
+def test_period_range_ids(start, end, expected):
+    periods = PeriodRange.from_time_periods(start, end)
+    assert periods.ids == expected
+    assert periods[1:].ids == expected[1:]

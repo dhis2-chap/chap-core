@@ -1,4 +1,5 @@
 import datetime
+import json
 import shutil
 import typing
 
@@ -10,6 +11,8 @@ from geojson_pydantic import Point
 from sqlmodel import select, Session
 
 from chap_core.database.dataset_manager import DataSetManager
+from chap_core.database.database import SessionWrapper
+from chap_core.rest_api.job_registry import job_name_for, json_args, json_kwargs, resolve_job
 from tests.stored_datasets import dataset_with, store_datasets
 from chap_core.api_types import FeatureCollectionModel, FeatureModel
 from chap_core.database.dataset_tables import DataSet, ObservationBase, DataSource
@@ -510,3 +513,33 @@ def weekly_dataset_id(
     seeded_session.commit()
     store_datasets(seeded_session)
     return dataset.id
+
+
+class InProcessWorker:
+    """Runs a queued import job at once, in this process, the way the Celery worker runs it."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.results: list = []
+
+    def queue_db(self, func, *args, **kwargs):
+        # Through the JSON the broker carries, so the job gets what a real worker gets.
+        kwargs = {key: value for key, value in json_kwargs(kwargs).items() if not key.startswith("__")}
+        func, args, kwargs = resolve_job(job_name_for(func), json.loads(json.dumps(json_args(args))), kwargs)
+        with SessionWrapper(self.engine) as session:
+            self.results.append(func(*args, **kwargs | {"session": session}))
+
+        class Job:
+            id = f"job-{len(self.results)}"
+
+        return Job()
+
+
+@pytest.fixture
+def import_worker(clean_engine, dependency_overrides, monkeypatch):
+    """Runs the job of ``make-dataset`` at once. ``results`` holds the id of each dataset it stored."""
+    from chap_core.rest_api.v1.routers import analytics
+
+    worker = InProcessWorker(clean_engine)
+    monkeypatch.setattr(analytics, "worker", worker)
+    return worker

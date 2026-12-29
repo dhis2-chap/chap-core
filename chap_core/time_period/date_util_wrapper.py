@@ -518,6 +518,12 @@ def _calendar_field(start: datetime, end: datetime, delta: relativedelta, name: 
 
 
 @functools.lru_cache(maxsize=1024)
+def _period_ids(start: datetime, end: datetime, delta: relativedelta) -> tuple[str, ...]:
+    """The id of each period of a range, computed once for each distinct range, as in ``_calendar_field``."""
+    return tuple(period.id for period in PeriodRange(TimeStamp(start), TimeStamp(end), TimeDelta(delta)))
+
+
+@functools.lru_cache(maxsize=1024)
 def _pandas_periods(start: datetime, end: datetime, delta: relativedelta) -> pd.Series:
     """The periods of a range as pandas periods, converted once for each distinct range.
 
@@ -564,6 +570,11 @@ class PeriodRange(BNPDataClass):
         return _calendar_field(
             self._start_timestamp._date, self._end_timestamp._date, self._time_delta._relative_delta, name
         ).copy()
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        """The id of each period, such as ``202403`` or ``2024W12``."""
+        return _period_ids(self._start_timestamp._date, self._end_timestamp._date, self._time_delta._relative_delta)
 
     @property
     def delta(self):

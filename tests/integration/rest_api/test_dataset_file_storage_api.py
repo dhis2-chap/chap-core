@@ -1,7 +1,7 @@
 """chap-test-data uploads stored as files, followed from the upload to the folder on disk and back out of the API.
 
-Each dataset is uploaded with ``POST /v1/crud/datasets/files`` and its import job run in this
-process. The folder it lands in is checked against the uploaded files, and every dataset endpoint
+Each dataset is uploaded with ``POST /v1/crud/datasets/files`` which stores
+it in the request. The folder it lands in is checked against the uploaded files, and every dataset endpoint
 is compared with the same upload stored as rows and moved to files, as at an upgrade.
 """
 
@@ -16,11 +16,8 @@ import pyarrow.parquet as pq
 import pytest
 from sqlmodel import Session, select
 
-from chap_core.database.database import SessionWrapper
 from chap_core.database.dataset_tables import DataSet, DataSource, Observation
 from chap_core.file_io.dataset_files import read_metadata
-from chap_core.rest_api.job_registry import job_name_for, json_args, json_kwargs, resolve_job
-from chap_core.rest_api.v1.routers import analytics
 from tests.dataset_rows import move_all
 from tests.integration.rest_api.db_endpoint_helpers import client
 
@@ -28,34 +25,7 @@ SAMPLES = Path(__file__).parents[3] / "example_data" / "chap_test_data"
 DATASETS = ["01-small-monthly", "07-masked-ranges"]
 
 
-class InProcessWorker:
-    """Runs a queued import job at once, in this process, the way the Celery worker runs it."""
-
-    def __init__(self, engine):
-        self.engine = engine
-        self.results: list = []
-
-    def queue_db(self, func, *args, **kwargs):
-        # Through the JSON the broker carries, so the job gets what a real worker gets.
-        kwargs = {key: value for key, value in json_kwargs(kwargs).items() if not key.startswith("__")}
-        func, args, kwargs = resolve_job(job_name_for(func), json.loads(json.dumps(json_args(args))), kwargs)
-        with SessionWrapper(self.engine) as session:
-            self.results.append(func(*args, **kwargs | {"session": session}))
-
-        class Job:
-            id = f"job-{len(self.results)}"
-
-        return Job()
-
-
-@pytest.fixture
-def import_worker(clean_engine, dependency_overrides, monkeypatch):
-    worker = InProcessWorker(clean_engine)
-    monkeypatch.setattr(analytics, "worker", worker)
-    return worker
-
-
-def _upload(worker, name: str) -> int:
+def _upload(name: str) -> int:
     folder = SAMPLES / name
     files = {
         part: (f"{part}.parquet", (folder / f"{part}.parquet").read_bytes(), "application/vnd.apache.parquet")
@@ -66,7 +36,8 @@ def _upload(worker, name: str) -> int:
     expected = json.loads((folder / "expected.json").read_text())
     assert response.json()["importedCount"] == expected["importedCount"]
     assert response.json()["rejected"] == []
-    return worker.results[-1]
+    assert response.json()["id"] is None
+    return response.json()["datasetId"]
 
 
 def _frame(path_or_buffer) -> pd.DataFrame:
@@ -75,8 +46,8 @@ def _frame(path_or_buffer) -> pd.DataFrame:
 
 
 @pytest.mark.parametrize("name", DATASETS)
-def test_an_upload_lands_in_its_own_folder_as_uploaded(import_worker, clean_engine, dataset_file_storage, name):
-    dataset_id = _upload(import_worker, name)
+def test_an_upload_lands_in_its_own_folder_as_uploaded(dependency_overrides, clean_engine, dataset_file_storage, name):
+    dataset_id = _upload(name)
     expected = json.loads((SAMPLES / name / "expected.json").read_text())
     with Session(clean_engine) as session:
         dataset = session.get(DataSet, dataset_id)
@@ -128,10 +99,12 @@ ENDPOINTS = [
 
 
 @pytest.mark.parametrize("name", DATASETS)
-def test_the_api_answers_the_same_for_an_upload_moved_from_rows(import_worker, clean_engine, moved_from_rows, name):
+def test_the_api_answers_the_same_for_an_upload_moved_from_rows(
+    dependency_overrides, clean_engine, moved_from_rows, name
+):
     with Session(clean_engine) as session:
-        moved_id = moved_from_rows(session, _upload(import_worker, name))
-    files_id = _upload(import_worker, name)
+        moved_id = moved_from_rows(session, _upload(name))
+    files_id = _upload(name)
 
     expected = json.loads((SAMPLES / name / "expected.json").read_text())
     dataset = client.get(f"/v1/crud/datasets/{files_id}").json()
@@ -176,8 +149,8 @@ def test_a_dataset_without_observations_downloads_as_files(clean_engine, depende
     assert list(observations.columns) == ["location", "time_period", "disease_cases"]
 
 
-def test_the_download_holds_the_settings_and_the_data_sources(import_worker, clean_engine):
-    dataset_id = _upload(import_worker, "07-masked-ranges")
+def test_the_download_holds_the_settings_and_the_data_sources(dependency_overrides, clean_engine):
+    dataset_id = _upload("07-masked-ranges")
     _set_data_sources(clean_engine, dataset_id, [DataSource(covariate="rainfall", data_element_id="de_rain")])
 
     response = client.get(f"/v1/crud/datasets/{dataset_id}/files")
@@ -207,8 +180,10 @@ def _set_data_sources(engine, dataset_id: int, data_sources: list[DataSource]) -
 
 
 @pytest.mark.parametrize("name", DATASETS)
-def test_the_download_holds_the_stored_files_byte_for_byte(import_worker, clean_engine, dataset_file_storage, name):
-    dataset_id = _upload(import_worker, name)
+def test_the_download_holds_the_stored_files_byte_for_byte(
+    dependency_overrides, clean_engine, dataset_file_storage, name
+):
+    dataset_id = _upload(name)
     with Session(clean_engine) as session:
         dataset = session.get(DataSet, dataset_id)
         assert dataset is not None and dataset.storage_path is not None
@@ -224,8 +199,8 @@ def test_the_download_holds_the_stored_files_byte_for_byte(import_worker, clean_
 
 
 @pytest.mark.parametrize("outdated", [False, True])
-def test_a_download_the_client_already_has_answers_304(import_worker, clean_engine, outdated):
-    dataset_id = _upload(import_worker, DATASETS[0])
+def test_a_download_the_client_already_has_answers_304(dependency_overrides, clean_engine, outdated):
+    dataset_id = _upload(DATASETS[0])
     if outdated:
         _set_data_sources(clean_engine, dataset_id, [DataSource(covariate="rainfall", data_element_id="de_rain")])
     path = f"/v1/crud/datasets/{dataset_id}/files"
@@ -239,8 +214,8 @@ def test_a_download_the_client_already_has_answers_304(import_worker, clean_engi
     assert client.get(path, headers={"If-None-Match": '"other"'}).status_code == 200
 
 
-def test_the_etag_changes_with_the_settings_in_the_download(import_worker, clean_engine):
-    dataset_id = _upload(import_worker, DATASETS[0])
+def test_the_etag_changes_with_the_settings_in_the_download(dependency_overrides, clean_engine):
+    dataset_id = _upload(DATASETS[0])
     path = f"/v1/crud/datasets/{dataset_id}/files"
     etags = [client.get(path).headers["etag"]]
     for element in ("de_rain", "de_rain_2"):
@@ -252,8 +227,10 @@ def test_the_etag_changes_with_the_settings_in_the_download(import_worker, clean
     assert len(set(etags)) == 3
 
 
-def test_the_download_answers_410_when_the_locations_file_is_missing(import_worker, clean_engine, dataset_file_storage):
-    dataset_id = _upload(import_worker, DATASETS[0])
+def test_the_download_answers_410_when_the_locations_file_is_missing(
+    dependency_overrides, clean_engine, dataset_file_storage
+):
+    dataset_id = _upload(DATASETS[0])
     with Session(clean_engine) as session:
         dataset = session.get(DataSet, dataset_id)
         assert dataset is not None and dataset.storage_path is not None

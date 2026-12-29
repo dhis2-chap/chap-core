@@ -159,7 +159,7 @@ from ...leaderboard_models import (
     ReferenceModelResult,
     list_metric_info,
 )
-from .analytics import import_dataset, validate_full_dataset
+from .analytics import read_dataset_to_import, validate_full_dataset
 from .dependencies import (
     check_masked_ranges_match,
     get_job_request,
@@ -1020,6 +1020,7 @@ async def create_dataset_from_files(
     dry_run: bool = Query(
         False, description="If True, only run validation and do not import the dataset", alias="dryRun"
     ),
+    session: Session = Depends(get_session),
 ) -> ImportSummaryResponse:
     """Import a dataset from two uploaded files: ``observations`` (Parquet) and ``locations`` (GeoParquet or GeoJSON).
 
@@ -1029,11 +1030,14 @@ async def create_dataset_from_files(
 
     Dataset settings come from the observations file's ``chap.*`` Parquet metadata: the name,
     target column (default ``disease_cases``), masked ranges, a DHIS2 data element per column, and
-    the provenance. Without a name, the file name is used. Validation, the rejection summary, ``dryRun`` and the
-    queued import work as in ``POST /v1/analytics/make-dataset``.
+    the provenance. Without a name, the file name is used. Validation, the rejection summary and ``dryRun``
+    work as in ``POST /v1/analytics/make-dataset``.
+
+    The dataset is stored before the answer, which holds its id in ``datasetId``. There is no job:
+    ``id`` is ``null``.
     """
     uploads = await _read_dataset_file_parts(request)
-    return await run_in_threadpool(_import_dataset_files, uploads, dry_run)
+    return await run_in_threadpool(_import_dataset_files, uploads, dry_run, session)
 
 
 async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, bytes]]:
@@ -1084,13 +1088,11 @@ async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, byt
         await form.close()
 
 
-def _import_dataset_files(uploads: dict[str, tuple[str, bytes]], dry_run: bool) -> ImportSummaryResponse:
-    """Read both files, turn them into a make-dataset request, and import it the same way."""
+def _import_dataset_files(
+    uploads: dict[str, tuple[str, bytes]], dry_run: bool, session: Session
+) -> ImportSummaryResponse:
+    """Read both files, check them as a make-dataset request, and store the dataset unless this is a dry run."""
     observations_name = uploads["observations"][0]
-    files = {
-        name: {"filename": filename, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-        for name, (filename, data) in uploads.items()
-    }
     try:
         frame, metadata = read_observations(uploads["observations"][1])
         geojson = read_locations(uploads["locations"][1])
@@ -1120,11 +1122,18 @@ def _import_dataset_files(uploads: dict[str, tuple[str, bytes]], dry_run: bool) 
         )
     except PydanticValidationError as e:
         raise HTTPException(status_code=422, detail=json.loads(e.json(include_url=False))) from e
-    # The job keeps its request for 7 days; keep a description of the files, never their contents.
-    original_request = files | {
-        "metadata": {"dataset": metadata.dataset.model_dump(mode="json"), "columns": sorted(metadata.columns)}
-    }
-    return import_dataset(make_request, original_request, dry_run, metadata)
+    _, dataset, rejected = read_dataset_to_import(make_request, dry_run)
+    summary = ImportSummaryResponse(id=None, imported_count=len(list(dataset.locations())), rejected=rejected)
+    if not dry_run:
+        make_request.type = "evaluation"
+        summary.dataset_id = DataSetManager(session).save_dataset(
+            DataSetCreateInfo(**make_request.model_dump(include=set(DataSetCreateInfo.model_fields))),
+            dataset,
+            polygons=geojson,
+            created_manually=True,
+            file_metadata=metadata,
+        )
+    return summary
 
 
 @router.post(

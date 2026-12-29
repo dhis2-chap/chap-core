@@ -12,6 +12,7 @@ pandas drops that metadata, so it is always read from and written to the Arrow s
 import io
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -28,6 +29,7 @@ from shapely.geometry import shape
 from chap_core.api_types import FeatureCollectionModel
 from chap_core.database.dataset_tables import DataSource, MaskedRange
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
+from chap_core.time_period import PeriodRange
 
 SPEC_VERSION = "1"
 PARQUET_MAGIC = b"PAR1"
@@ -306,6 +308,11 @@ def write_dataset_files(
     return write_frame_files(observations_frame(dataset), directory, metadata, polygons)
 
 
+def _period_ids(periods: Any) -> Sequence[str]:
+    # Every location usually has the same range, and a range computes its ids only once.
+    return periods.ids if isinstance(periods, PeriodRange) else [period.id for period in periods]
+
+
 def observations_frame(dataset: DataSet) -> pd.DataFrame:
     """The wide observations of ``dataset``: ``location``, ``time_period``, then one column per feature."""
     features = list(dataset.field_names())
@@ -313,7 +320,7 @@ def observations_frame(dataset: DataSet) -> pd.DataFrame:
         pd.DataFrame(
             {
                 "location": location,
-                "time_period": [period.id for period in data.time_period],
+                "time_period": _period_ids(data.time_period),
                 **{name: getattr(data, name) for name in features},
             }
         )

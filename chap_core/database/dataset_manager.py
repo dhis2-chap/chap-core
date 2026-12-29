@@ -131,13 +131,13 @@ class DataSetManager(DbManager[DataSet]):
         self,
         dataset_info: DataSetCreateInfo,
         orig_dataset: _DataSet,
-        polygons,
+        polygons: str | FeatureCollectionModel | None,
         created_manually: bool = False,
         file_metadata: DatasetFileMetadata | None = None,
     ):
         """
         Add a dataset to the database. The dataset is provided as a spatio-temporal dataclass.
-        The polygons should be provided as a geojson feature collection.
+        The polygons should be provided as a geojson feature collection, as text or already parsed.
         The dataset_info should contain information about the dataset, such as its name and data sources.
         The file_metadata is that of an uploaded file; its column details and provenance are kept in the stored file.
         The function sets some derived fields in the dataset_info, such as the first and last time period and the covariates.
@@ -177,21 +177,29 @@ class DataSetManager(DbManager[DataSet]):
         return self._save_as_files(full_info, orig_dataset, polygons, file_metadata or DatasetFileMetadata())
 
     def _save_as_files(
-        self, full_info: DataSetInfo, orig_dataset: _DataSet, polygons: str | None, file_metadata: DatasetFileMetadata
+        self,
+        full_info: DataSetInfo,
+        orig_dataset: _DataSet,
+        polygons: str | FeatureCollectionModel | None,
+        file_metadata: DatasetFileMetadata,
     ) -> int:
         """Write the dataset's folder, then commit the row that points at it.
 
         A failure before the commit removes the folder again. A failed commit keeps it, since the
         row may have committed before the error; a folder no row points at is reported, never removed.
         """
+        # Parsing the geometry of thousands of locations takes seconds, so parsed polygons are used as they are.
+        geojson = polygons.model_dump_json() if isinstance(polygons, FeatureCollectionModel) else polygons
+        if isinstance(polygons, str):
+            polygons = FeatureCollectionModel.model_validate_json(polygons) if polygons else None
         stored = dataset_store.write_dataset_folder(
             orig_dataset,
-            FeatureCollectionModel.model_validate_json(polygons) if polygons else None,
+            polygons,
             file_metadata_of(full_info, file_metadata),
         )
         try:
             dataset = DataSet(
-                geojson=polygons,
+                geojson=geojson,
                 storage_path=stored.storage_path,
                 sha256=stored.sha256,
                 spec_version=stored.spec_version,
