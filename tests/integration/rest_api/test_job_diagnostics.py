@@ -5,11 +5,10 @@ from types import SimpleNamespace
 import pytest
 from celery import Task
 from fastapi.testclient import TestClient
-from sqlalchemy import update
-from sqlmodel import col, select
+from sqlmodel import select
 
 from chap_core.database.database import SessionWrapper
-from chap_core.database.dataset_tables import DataSet, Observation
+from chap_core.database.dataset_tables import DataSet
 from chap_core.rest_api import celery_tasks
 from chap_core.rest_api.app import app
 
@@ -19,7 +18,15 @@ path = "/v1/jobs/job-1/diagnostics"
 
 
 def test_failed_job_diagnostics_contains_metadata_but_no_data_values(
-    request_store, override_session, seeded_session, monkeypatch, tmp_path, org_units, seen_periods, feature_names
+    request_store,
+    override_session,
+    seeded_session,
+    edit_stored_dataset,
+    monkeypatch,
+    tmp_path,
+    org_units,
+    seen_periods,
+    feature_names,
 ):
     monkeypatch.setattr(Task, "apply_async", lambda self, args, kwargs, **options: SimpleNamespace(id="job-1"))
     monkeypatch.setattr(celery_tasks, "CHAP_LOGS_DIR", tmp_path)
@@ -30,12 +37,13 @@ def test_failed_job_diagnostics_contains_metadata_but_no_data_values(
     model.model_template.source_digest = "a" * 40
     dataset = seeded_session.exec(select(DataSet).where(DataSet.name == "dataset_with_nans")).one()
     sentinel = 987654321.125
-    seeded_session.execute(
-        update(Observation)
-        .where(Observation.dataset_id == dataset.id, col(Observation.value).is_not(None))
-        .values(value=sentinel)
+    edit_stored_dataset(
+        seeded_session,
+        dataset.id,
+        lambda frame: frame.assign(
+            **{name: frame[name].where(frame[name].isna(), sentinel) for name in dataset.covariates}
+        ),
     )
-    seeded_session.commit()
     assert (
         client.post(
             "/v1/analytics/create-backtest",

@@ -5,10 +5,10 @@ import pytest
 from sqlalchemy import inspect
 from sqlmodel import Session
 
-from tests.dataset_rows import move_all
+from tests.stored_datasets import dataset_with, store_datasets
 from chap_core.assessment.evaluation import Evaluation
 from chap_core.database.database import SessionWrapper
-from chap_core.database.dataset_tables import DataSet, Observation
+from chap_core.database.dataset_tables import ObservationBase, attached_observations
 from chap_core.database.tables import Backtest, BacktestSpecification
 
 
@@ -19,10 +19,10 @@ def _sorted(df, keys):
 def _store(engine, evaluation, observations):
     """Store the dataset, a specification and the evaluation's backtest; return the backtest id."""
     with Session(engine) as session:
-        dataset = DataSet(name="stored", observations=observations)
+        dataset = dataset_with(observations, name="stored")
         session.add(dataset)
         session.commit()
-        move_all(session)
+        store_datasets(session)
         specification = BacktestSpecification(dataset_id=dataset.id)
         session.add(specification)
         session.commit()
@@ -45,9 +45,9 @@ def test_stored_forecast_rows_read_back_through_from_backtest(file_engine, backt
     original.to_file(path)
     evaluation = Evaluation.from_file(path)
     observations = [
-        Observation(period=o.period, org_unit=o.org_unit, feature_name=o.feature_name, value=o.value)
-        for o in backtest.dataset.observations
-    ] + [Observation(period="2022-01", org_unit="OrgUnit1", feature_name="rainfall", value=99.0)]
+        ObservationBase(period=o.period, org_unit=o.org_unit, feature_name=o.feature_name, value=o.value)
+        for o in attached_observations(backtest.dataset)
+    ] + [ObservationBase(period="2022-01", org_unit="OrgUnit1", feature_name="rainfall", value=99.0)]
 
     backtest_id = _store(file_engine, evaluation, observations)
 
@@ -95,8 +95,8 @@ def test_metrics_of_a_stored_backtest_match_the_flat_tables(file_engine, backtes
     path = tmp_path / "evaluation.nc"
     Evaluation.from_backtest(backtest).to_file(path)
     observations = [
-        Observation(period=o.period, org_unit=o.org_unit, feature_name=o.feature_name, value=o.value)
-        for o in backtest.dataset.observations
+        ObservationBase(period=o.period, org_unit=o.org_unit, feature_name=o.feature_name, value=o.value)
+        for o in attached_observations(backtest.dataset)
     ]
     backtest_id = _store(file_engine, Evaluation.from_file(path), observations)
 
@@ -133,7 +133,7 @@ def test_stored_evaluation_metadata_costs_no_extra_queries(file_engine, backtest
     path = tmp_path / "evaluation.nc"
     Evaluation.from_backtest(backtest).to_file(path)
     evaluation = Evaluation.from_file(path)
-    backtest_id = _store(file_engine, evaluation, list(backtest.dataset.observations))
+    backtest_id = _store(file_engine, evaluation, attached_observations(backtest.dataset))
 
     def read(with_metadata: bool) -> None:
         with Session(file_engine) as session:

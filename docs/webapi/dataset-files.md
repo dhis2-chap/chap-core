@@ -24,7 +24,10 @@ Parquet files carry key-value metadata. Chap reads these keys from the observati
 | `chap.provenance` | JSON: where the data came from, its license, when it was retrieved |
 
 All keys are optional. Without a name, the uploaded file's name is used. `dhis2_data_element`
-becomes the dataset's data source for that column. `chap.provenance` is checked but not stored yet.
+becomes the dataset's data source for that column. Chap keeps the other column details and
+`chap.provenance` in the stored dataset. `GET /v1/crud/datasets/{datasetId}` returns the provenance
+as `provenance`, and a download holds both. `chap.provenance` must be a JSON object. Chap refuses
+values that are not valid JSON, such as `NaN`, and lists or objects nested more than about 250 levels deep.
 
 The keys are file-level Parquet metadata, so write them with a library that keeps it, such as
 pyarrow; pandas drops Parquet metadata when it reads or writes a file.
@@ -89,26 +92,21 @@ they are Parquet and as GeoJSON otherwise. Clients rarely send a useful Content-
 so it is ignored. Sending `application/vnd.apache.parquet` and `application/geo+json` is still good
 practice.
 
-It validates and imports the same way as `POST /v1/analytics/make-dataset`, in two steps:
+Chap checks the files the same way as `POST /v1/analytics/make-dataset`, and then stores the
+dataset in the same request. There is no job to follow, so `id` in the answer is `null`:
 
-1. **Checking, in the request.** Chap reads both files and checks them before it answers. The
-   answer lists the locations that will be imported and those rejected, with the reason. With
-   `dryRun=true` the request stops here.
-2. **Storing, in the background.** Otherwise the answer also holds the `id` of an import job, and
-   a worker stores the dataset after the request has finished. Follow the job at `/v1/jobs/{id}`:
-   when its status is `SUCCESS`, its result is the new dataset's id.
+- `datasetId` is the id of the new dataset. You can use the dataset at once.
+- `importedCount` is the number of locations in the dataset.
+- `rejected` lists the locations that Chap left out, with the reason.
+
+With `dryRun=true` Chap checks the files and stores nothing. `datasetId` is then `null`.
 
 ```console
 curl -s -X POST "$CHAP_URL/v1/crud/datasets/files" \
   -F observations=@observations.parquet \
   -F locations=@locations.parquet
-# {"id": "<job id>", "importedCount": 1500, "rejected": [], ...}
-curl -s "$CHAP_URL/v1/jobs/<job id>"
-# {"status": "SUCCESS", "result": 42, ...} once stored
+# {"id": null, "datasetId": 42, "importedCount": 1500, "rejected": []}
 ```
-
-Storing takes longer than checking for large datasets, about a minute at 1,500 locations of
-weekly data over 7 years. The request itself does not wait for it.
 
 Limits: each file up to 100 MB, an observations file up to 1 million rows, each file up to 512 MB
 in memory once read (counting every repeated value in full), and each `chap.*` metadata key up to
@@ -122,11 +120,17 @@ The upload also works through a DHIS2 route. DHIS2 2.42.3 and later forward each
 
 `GET /v1/crud/datasets/{datasetId}/files` downloads a stored dataset as one zip,
 `dataset_{datasetId}_parquet.zip`, holding `observations.parquet` and `locations.parquet`.
-The observations file carries the dataset's name, target column, masked ranges and data sources
-in its `chap.*` metadata, so the two files upload again with `POST /v1/crud/datasets/files` and
-give the same dataset, as long as they are within the upload limits above. The download itself has
-no such limits, so a larger dataset, such as one imported as JSON, downloads but is refused when
-uploaded. The locations file is GeoParquet.
+The observations file carries the dataset's name, target column, masked ranges, data sources,
+column details and provenance in its `chap.*` metadata. So the two files upload again with
+`POST /v1/crud/datasets/files` and give the same dataset, as long as they are within the upload
+limits above. The download itself has no such limits, so a larger dataset, such as one imported as
+JSON, downloads but is refused when uploaded. The locations file is GeoParquet.
+
+The two files are the stored ones, without changes. The exception is a dataset stored by an older
+version, whose file can lack settings such as the data sources: Chap adds them to the download.
+
+The answer has an `ETag`. Send it in the `If-None-Match` header of the next request. If the dataset
+has not changed, Chap answers 304 and sends no files.
 
 ```console
 curl -OJ "$CHAP_URL/v1/crud/datasets/42/files"

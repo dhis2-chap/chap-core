@@ -124,3 +124,23 @@ def test_user_option_errors_accepts_valid_and_omitted_options():
 def test_user_option_errors_skips_options_it_cannot_check():
     """A $ref points to definitions that are not stored, and `type: float` is not a JSON Schema type."""
     assert user_option_errors(CHAPKIT_STYLE_OPTIONS, {"re_spatial": "anything", "rate": "fast"}) == []
+
+
+def test_attached_observations_stay_with_the_dataset_and_are_not_saved(engine):
+    from sqlmodel import Session
+
+    from chap_core.database.dataset_tables import DataSet, ObservationBase, attach_observations, attached_observations
+
+    observations = [ObservationBase(org_unit="a", period="202401", feature_name="disease_cases", value=1.0)]
+    dataset = DataSet(name="in memory")
+    assert attached_observations(dataset) == []
+    attach_observations(dataset, observations)
+    with Session(engine) as session:
+        session.add(dataset)
+        session.commit()
+        dataset_id = dataset.id
+        assert attached_observations(dataset) == observations
+    with Session(engine) as session:
+        saved = session.get(DataSet, dataset_id)
+        assert saved is not None
+        assert attached_observations(saved) == []

@@ -13,6 +13,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from chap_core.file_io.dataset_files import DatasetFileMetadata, read_metadata
+
 from .dataset_tables import ObservationBase
 
 KEY_COLUMNS = ("location", "time_period")
@@ -21,6 +23,11 @@ KEY_COLUMNS = ("location", "time_period")
 def feature_columns(path: Path) -> list[str]:
     """The feature columns of an observations file, in file order."""
     return [name for name in pq.read_schema(path).names if name not in KEY_COLUMNS]
+
+
+def file_metadata(path: Path) -> DatasetFileMetadata:
+    """The ``chap.*`` metadata of an observations file, read from its footer."""
+    return read_metadata(pq.read_schema(path).metadata, max_bytes=None)
 
 
 def read_wide(

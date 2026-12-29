@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from sqlmodel import Session, select
 
-from tests.dataset_rows import move_all
+from tests.stored_datasets import store_datasets
 from chap_core.api_types import BacktestParams, PredictionEntry
 from chap_core.assessment.metrics import get_comparison_description
 from chap_core.database.database import SessionWrapper
@@ -1220,7 +1220,7 @@ def test_run_prediction_setup_full_flow(
         session.add(dataset)
         session.add(backtest)
         session.commit()
-        move_all(session)
+        store_datasets(session)
         session.refresh(backtest)
         backtest_id = backtest.id
     assert backtest_id is not None

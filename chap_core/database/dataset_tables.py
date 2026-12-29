@@ -1,4 +1,6 @@
 import itertools
+from collections.abc import Iterable
+from typing import Any, cast
 
 from geojson_pydantic import (
     Feature,
@@ -8,7 +10,7 @@ from geojson_pydantic import (
 )
 from pydantic import ConfigDict, field_validator, model_validator
 from pydantic.alias_generators import to_camel
-from sqlalchemy import JSON, Column, Index, TypeDecorator, false
+from sqlalchemy import JSON, Column, Index, TypeDecorator, false, inspect
 from sqlmodel import Field, Relationship
 
 from chap_core.database.base_tables import CREATED_BY_DESCRIPTION, DBModel, PeriodID, UtcDatetime
@@ -263,9 +265,26 @@ class DataSet(DataSetBase, table=True):
     observations: list[Observation] = Relationship(back_populates="dataset", cascade_delete=True)
 
 
+_IN_MEMORY_OBSERVATIONS = "chap.observations"
+
+
+def attach_observations(dataset: DataSet, observations: Iterable[ObservationBase]) -> None:
+    """Keep observations with a dataset that is only in memory. Saving the dataset does not store them."""
+    cast("Any", inspect(dataset)).info[_IN_MEMORY_OBSERVATIONS] = list(observations)
+
+
+def attached_observations(dataset: DataSet) -> list[ObservationBase]:
+    """The observations given to :func:`attach_observations`; none for a dataset without them."""
+    return list(cast("Any", inspect(dataset)).info.get(_IN_MEMORY_OBSERVATIONS, []))
+
+
 class DataSetWithObservations(DataSetBase):
     """Read view that bundles a dataset together with its observations."""
 
     id: int = Field(description="Primary key of the dataset.")
     observations: list[ObservationBase] = Field(description="Every observation belonging to this dataset.")
+    provenance: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Where the data came from, as given in the `chap.provenance` metadata of an uploaded file.",
+    )
     created: UtcDatetime | None = Field(description="Server-side timestamp when the dataset was registered.")

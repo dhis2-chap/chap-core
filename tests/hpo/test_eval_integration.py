@@ -13,6 +13,7 @@ from chap_core.assessment.evaluation import Evaluation, FlatEvaluationData
 from chap_core.assessment.evaluation_metadata import EvaluatedModel
 from chap_core.assessment.flat_representations import FlatForecasts, FlatObserved
 from chap_core.assessment.weather_providers import DEFAULT_WEATHER_PROVIDER_ID
+from chap_core.database.dataset_tables import DataSet
 from chap_core.database.model_templates_and_config_tables import ModelConfiguration
 from chap_core.hpo.hyperparameter_optimizer import HyperparameterOptimizer
 from chap_core.hpo.searcher import GridSearcher
@@ -103,7 +104,7 @@ def test_evaluation_to_flat_converts_runtime_hpo_to_flat_metadata(
     # No id: a backtest built in memory, so its forecasts and observations are read from it, not the database.
     backtest.id = None
     backtest.forecasts = []
-    backtest.dataset.observations = []
+    backtest.dataset = DataSet(name="in memory")
     evaluation = Evaluation(backtest, hpo=hpo)
 
     forecasts = pd.DataFrame(

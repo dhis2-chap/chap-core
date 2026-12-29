@@ -10,7 +10,6 @@ from chap_core.database.database import SessionWrapper
 from chap_core.database.dataset_manager import DataSetManager
 from chap_core.database.dataset_tables import (
     DataSet,
-    Observation,
 )
 from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelTemplateRole, ModelTemplateDB
 from chap_core.database.settings import SettingsManager

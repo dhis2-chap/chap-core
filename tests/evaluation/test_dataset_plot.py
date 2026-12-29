@@ -1,5 +1,6 @@
 import pytest
 
+from chap_core.database.dataset_tables import attached_observations
 from chap_core.plotting.dataset_plot import (
     DatasetPlot,
     DiseaseCasesMap,
@@ -15,7 +16,7 @@ from chap_core.plotting.season_plot import SeasonCorrelationBarPlot, Seasonality
     "plt_cls", [DiseaseCasesMap, StandardizedFeaturePlot, SeasonCorrelationBarPlot, SeasonalityComparisonPlot]
 )
 def test_standardized_feautre_plot(simulated_dataset, plt_cls):
-    plotter = plt_cls.from_dataset_model(simulated_dataset, simulated_dataset.observations)
+    plotter = plt_cls.from_dataset_model(simulated_dataset, attached_observations(simulated_dataset))
     chart = plotter.plot()
 
 
@@ -43,5 +44,5 @@ def test_list_dataset_plots():
 
 @pytest.mark.parametrize("plot_id", list(get_dataset_plots_registry().keys()))
 def test_create_plot_from_dataset(simulated_dataset, plot_id):
-    spec = create_plot_from_dataset(plot_id, simulated_dataset, simulated_dataset.observations)
+    spec = create_plot_from_dataset(plot_id, simulated_dataset, attached_observations(simulated_dataset))
     assert isinstance(spec, dict)

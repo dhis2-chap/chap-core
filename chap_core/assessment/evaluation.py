@@ -39,7 +39,7 @@ from chap_core.assessment.weather_providers import (
 )
 from chap_core.database.base_tables import utc_now
 from chap_core.database.dataset_manager import DataSetManager
-from chap_core.database.dataset_tables import DataSet, Observation, ObservationBase
+from chap_core.database.dataset_tables import DataSet, ObservationBase, attach_observations, attached_observations
 from chap_core.database.tables import Backtest, BacktestForecast, BacktestSpecification
 from chap_core.external.ExtendedPredictor import ExtendedPredictor
 from chap_core.hpo.types import FlatHyperparameterOptimization, HyperparameterOptimization
@@ -373,12 +373,12 @@ def _historical_observations_frame(dataset: _DataSet, up_to_period: TimePeriod, 
     return pd.DataFrame({"location": locations, "time_period": periods, "disease_cases": values})
 
 
-def _observations_frame(observations: list[Observation] | pd.DataFrame | None) -> pd.DataFrame | None:
+def _observations_frame(observations: list[ObservationBase] | pd.DataFrame | None) -> pd.DataFrame | None:
     if observations is None:
         return None
     if isinstance(observations, pd.DataFrame):
         return observations
-    return convert_backtest_observations_to_flat_observations(cast("list[ObservationBase]", observations))
+    return convert_backtest_observations_to_flat_observations(observations)
 
 
 def _samples_with_truth_to_xarray(evaluation_results: Iterable[_DataSet[SamplesWithTruth]]) -> xr.Dataset:
@@ -517,7 +517,7 @@ class Evaluation:
     def __init__(
         self,
         backtest: Backtest | None = None,
-        historical_observations: list[Observation] | None = None,
+        historical_observations: list[ObservationBase] | None = None,
         historical_context_periods: int = 0,
         hpo: HyperparameterOptimization | None = None,
         *,
@@ -530,7 +530,7 @@ class Evaluation:
 
         Args:
             backtest: Database Backtest object (with relationships loaded)
-            historical_observations: Optional list of Observation objects for historical
+            historical_observations: Optional list of observations for historical
                 context (periods before split points, for plotting)
             historical_context_periods: Number of periods of historical context stored
             hpo: Hyperparameter optimization result, if the model was tuned
@@ -610,10 +610,10 @@ class Evaluation:
         evaluation_results: Iterable[_DataSet[SamplesWithTruth]],
         last_train_period: TimePeriod,
         backtest_params: BacktestParams | None = None,
-        historical_observations: list[Observation] | pd.DataFrame | None = None,
+        historical_observations: list[ObservationBase] | pd.DataFrame | None = None,
         historical_context_periods: int = 0,
         hpo: HyperparameterOptimization | None = None,
-        population_observations: list[Observation] | None = None,
+        population_observations: list[ObservationBase] | None = None,
     ) -> Evaluation:
         dataset = _samples_with_truth_to_xarray(evaluation_results)
         historical_df = _observations_frame(historical_observations)
@@ -729,7 +729,7 @@ class Evaluation:
         )
 
     @staticmethod
-    def extract_population_observations(dataset: _DataSet) -> list[Observation]:
+    def extract_population_observations(dataset: _DataSet) -> list[ObservationBase]:
         """Population of every location and period in the dataset, empty when it has no population field."""
         observations = []
         for location in dataset.keys():  # noqa: SIM118
@@ -740,7 +740,9 @@ class Evaluation:
             for period, value in zip(location_data.time_period, population, strict=True):
                 if value is not None and not np.isnan(value):
                     observations.append(
-                        Observation(period=period.id, org_unit=location, value=float(value), feature_name="population")
+                        ObservationBase(
+                            period=period.id, org_unit=location, value=float(value), feature_name="population"
+                        )
                     )
         return observations
 
@@ -920,7 +922,7 @@ class Evaluation:
             return
         observed = _flat_observations(self._dataset)
         observations = [
-            Observation(period=period, org_unit=location, value=float(value), feature_name="disease_cases")
+            ObservationBase(period=period, org_unit=location, value=float(value), feature_name="disease_cases")
             for location, period, value in observed[["location", "time_period", "disease_cases"]].itertuples(
                 index=False
             )
@@ -928,7 +930,7 @@ class Evaluation:
         if "population" in observed.columns:
             population = observed.dropna(subset=["population"])
             observations += [
-                Observation(period=period, org_unit=location, value=float(value), feature_name="population")
+                ObservationBase(period=period, org_unit=location, value=float(value), feature_name="population")
                 for location, period, value in population[["location", "time_period", "population"]].itertuples(
                     index=False
                 )
@@ -941,12 +943,12 @@ class Evaluation:
         # non-null period_type) can render the evaluation.
         self._backtest.dataset = DataSet(
             name=self._in_memory_dataset_name,
-            observations=observations,
             period_type=period_type,
             org_units=self._backtest.org_units,
             first_period=periods[0] if periods else None,
             last_period=periods[-1] if periods else None,
         )
+        attach_observations(self._backtest.dataset, observations)
 
     def to_flat(self) -> FlatEvaluationData:
         """
@@ -995,7 +997,7 @@ class Evaluation:
         else:
             # A backtest built in memory, not read from the database.
             forecasts = backtest.forecasts
-            observations = backtest.dataset.observations
+            observations = attached_observations(backtest.dataset)
         observations_df = convert_backtest_observations_to_flat_observations(
             cast("list[ObservationBase]", observations), target_column=target_column
         )
@@ -1009,9 +1011,7 @@ class Evaluation:
         # Convert historical observations if present
         historical_observations = None
         if self._historical_observations:
-            historical_df = convert_backtest_observations_to_flat_observations(
-                cast("list[ObservationBase]", self._historical_observations)
-            )
+            historical_df = convert_backtest_observations_to_flat_observations(self._historical_observations)
             if not historical_df.empty:
                 historical_observations = FlatObserved.validate(historical_df)
 
@@ -1064,9 +1064,7 @@ class Evaluation:
                 return None
             historical = _flat_observed(self._dataset["historical_observed"], "historical_time_period")
         else:
-            historical = convert_backtest_observations_to_flat_observations(
-                cast("list[ObservationBase]", self._historical_observations)
-            )
+            historical = convert_backtest_observations_to_flat_observations(self._historical_observations)
         return historical if not historical.empty else None
 
     def get_org_units(self) -> list[str]:

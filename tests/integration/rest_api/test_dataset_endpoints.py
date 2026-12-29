@@ -7,7 +7,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from chap_core.database.database import SessionWrapper
 from chap_core.database.dataset_tables import (
@@ -34,6 +34,7 @@ from chap_core.rest_api.db_worker_functions import (
     run_prediction,
 )
 from chap_core.spatio_temporal_data.converters import observations_to_dataset
+from tests.stored_datasets import store_datasets
 from tests.integration.rest_api.db_endpoint_helpers import (
     await_result_id,
     check_all_regions_rejected_dry_run,
@@ -330,34 +331,53 @@ def _as_dataset_files(payload: dict) -> dict:
     }
 
 
-def test_dataset_files_import_the_same_as_columns(
-    dependency_overrides, dataset_make_request, baseline_worker, monkeypatch
-):
-    from chap_core.rest_api.v1.routers import analytics
-
-    monkeypatch.setattr(analytics, "worker", baseline_worker)
+def test_dataset_files_import_the_same_as_columns(import_worker, dataset_make_request):
     payload = dataset_make_request.model_dump(mode="json", by_alias=True)
+    payload["maskedRanges"] = [{"start": "2021-06", "end": "2021-08", "name": "outage"}]
     rainfall = next(o for o in payload["providedData"] if o["featureName"] == "rainfall")
     rainfall["value"] = None  # one rejected location, so the rejection summary is compared too
     from_files = client.post("/v1/crud/datasets/files", files=_as_dataset_files(payload))
     from_columns = client.post("/v1/analytics/make-dataset", json=_as_columns(json.loads(json.dumps(payload))))
     assert from_files.status_code == 200, from_files.text
     assert from_columns.status_code == 200, from_columns.text
-    assert {k: v for k, v in from_files.json().items() if k != "id"} == {
-        k: v for k, v in from_columns.json().items() if k != "id"
-    }
-    (_, columns_args, columns_kwargs), (_, files_args, files_kwargs) = (
-        baseline_worker.queued.pop(),
-        baseline_worker.queued.pop(),
-    )
-    assert files_args == columns_args
-    for key in ("data_sources", "masked_ranges", "target_column"):
-        assert files_kwargs[key] == columns_kwargs[key]
-    stored_request = files_kwargs[JOB_REQUEST_KW]
-    assert set(stored_request) == {"observations", "locations", "metadata"}
-    assert "sha256" in stored_request["observations"]
-    # Only the settings and column names are kept, not free text such as provenance.
-    assert set(stored_request["metadata"]) == {"dataset", "columns"}
+    files_answer, columns_answer = from_files.json(), from_columns.json()
+    # Files are stored in the request, so only make-dataset has a job.
+    assert files_answer.pop("id") is None and columns_answer.pop("id") is not None
+    files_id = files_answer.pop("datasetId")
+    assert columns_answer.pop("datasetId") is None
+    assert files_answer == columns_answer
+    assert len(files_answer["rejected"]) == 1
+
+    (columns_id,) = import_worker.results
+    stored = [client.get(f"/v1/crud/datasets/{dataset_id}").json() for dataset_id in (files_id, columns_id)]
+    for dataset in stored:
+        assert dataset.pop("id") and dataset.pop("created")
+        dataset["geojson"] = json.loads(dataset["geojson"])
+    assert stored[0] == stored[1]
+    assert stored[0]["type"] == "evaluation" and stored[0]["createdManually"]
+
+
+def test_dataset_files_dry_run_stores_nothing(clean_engine, dependency_overrides, dataset_make_request):
+    payload = dataset_make_request.model_dump(mode="json", by_alias=True)
+    before = client.get("/v1/crud/datasets").json()
+    response = client.post("/v1/crud/datasets/files?dryRun=true", files=_as_dataset_files(payload))
+    assert response.status_code == 200, response.text
+    assert response.json()["id"] is None and response.json()["datasetId"] is None
+    assert client.get("/v1/crud/datasets").json() == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_dataset_files_refuse_periods_chap_cannot_store(dependency_overrides, dataset_make_request, dry_run):
+    payload = dataset_make_request.model_dump(mode="json", by_alias=True)
+    frame = pd.DataFrame({"location": ["a", "a"], "time_period": ["2020", "2021"], "disease_cases": [1.0, 2.0]})
+    buffer = io.BytesIO()
+    frame.to_parquet(buffer, index=False)
+    files = _as_dataset_files(payload) | {"observations": ("observations.parquet", buffer.getvalue())}
+    feature = payload["geojson"]["features"][0] | {"id": "a"}
+    files["locations"] = ("l.geojson", json.dumps({"type": "FeatureCollection", "features": [feature]}).encode())
+    response = client.post(f"/v1/crud/datasets/files?dryRun={dry_run}", files=files)
+    assert response.status_code == 422, response.text
+    assert "Unsupported period type" in response.text
 
 
 def test_dataset_files_tolerate_the_copies_a_dhis2_route_adds(dependency_overrides, dataset_make_request):
@@ -644,6 +664,23 @@ def test_get_dataset_csv_unknown_id_returns_404(clean_engine, dependency_overrid
     assert response.status_code == 404, response.text
 
 
+def test_a_dataset_without_observations_reads_as_empty(clean_engine, dependency_overrides):
+    with Session(clean_engine) as session:
+        dataset = DataSet(name="empty", covariates=["disease_cases", "rainfall"])
+        session.add(dataset)
+        session.commit()
+        store_datasets(session)
+        url = f"/v1/crud/datasets/{dataset.id}"
+
+    responses = [client.get(url), client.get(f"{url}/df"), client.get(f"{url}/csv")]
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+    inspected, rows, csv = responses
+    assert inspected.json()["observations"] == []
+    assert rows.json() == []
+    assert csv.text.splitlines() == ["time_period,disease_cases,rainfall,parent,location"]
+
+
 def test_get_dataset_df_with_nans(override_session, seeded_session):
     """Datasets containing NaN observations must round-trip through /df as JSON.
     Previously pandas NaN floats leaked into the response and triggered a 500
@@ -665,13 +702,13 @@ def _stored_dataset(dataset_id: int) -> DataSetWithObservations:
 
 
 def test_dataset_files_export_imports_back_to_the_same_dataset(
-    celery_session_worker, dependency_overrides, dataset_make_request
+    clean_engine, dependency_overrides, dataset_make_request
 ):
     payload = dataset_make_request.model_dump(mode="json", by_alias=True)
     payload["maskedRanges"] = [{"start": "2021-06", "end": "2021-08", "name": "outage"}]
     response = client.post("/v1/crud/datasets/files", files=_as_dataset_files(payload))
     assert response.status_code == 200, response.text
-    original_id = await_result_id(response.json()["id"])
+    original_id = response.json()["datasetId"]
 
     response = client.get(f"/v1/crud/datasets/{original_id}/files")
     assert response.status_code == 200, response.text
@@ -679,7 +716,7 @@ def test_dataset_files_export_imports_back_to_the_same_dataset(
         files = {name: (f"{name}.parquet", archive.read(f"{name}.parquet")) for name in ("observations", "locations")}
     response = client.post("/v1/crud/datasets/files", files=files)
     assert response.status_code == 200, response.text
-    copy_id = await_result_id(response.json()["id"])
+    copy_id = response.json()["datasetId"]
 
     original, copy = _stored_dataset(original_id), _stored_dataset(copy_id)
     assert original.masked_ranges

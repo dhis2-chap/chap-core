@@ -8,7 +8,7 @@ import numpy as np
 from chap_core.api_types import BacktestParams
 from chap_core.assessment.flat_representations import FlatObserved, FlatForecasts
 from chap_core.assessment.evaluation import Evaluation
-from chap_core.database.dataset_tables import DataSetWithObservations, Observation, DataSet
+from chap_core.database.dataset_tables import DataSetWithObservations, ObservationBase, attached_observations
 from chap_core.database.tables import (
     BacktestRead,
     OldBacktestRead,
@@ -17,6 +17,7 @@ from chap_core.database.tables import (
     BacktestMetric,
     BacktestSpecification,
 )
+from tests.stored_datasets import dataset_with
 from chap_core.simulation.naive_simulator import DatasetDimensions, AdditiveSimulator, BacktestSimulator
 from chap_core.datatypes import SamplesWithTruth
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet as SpatioTemporalDataSet
@@ -62,10 +63,8 @@ last_seen_period_weeks_large = "2019W52"
 @pytest.fixture
 def dataset():
     observations = [
-        Observation(
+        ObservationBase(
             feature_name="disease_cases",
-            id=t * 2 + loc,
-            dataset_id=1,
             period=periods[t],
             org_unit=org_units[loc],
             value=float(t + loc),
@@ -73,13 +72,13 @@ def dataset():
         for t in range(2)
         for loc in range(2)
     ]
-    return DataSet(
+    return dataset_with(
+        observations,
         id=1,
         name="Test Dataset",
         type="Test Type",
         geojson=None,
         covariates=[],
-        observations=observations,
         created=None,
     )
 
@@ -87,10 +86,8 @@ def dataset():
 @pytest.fixture
 def dataset_weeks():
     observations = [
-        Observation(
+        ObservationBase(
             feature_name="disease_cases",
-            id=t * 2 + loc,
-            dataset_id=1,
             period=periods_weeks[t],
             org_unit=org_units[loc],
             value=float(t + loc),
@@ -98,13 +95,13 @@ def dataset_weeks():
         for t in range(2)
         for loc in range(2)
     ]
-    return DataSet(
+    return dataset_with(
+        observations,
         id=1,
         name="Test Dataset",
         type="Test Type",
         geojson=None,
         covariates=[],
-        observations=observations,
         created=None,
     )
 
@@ -113,10 +110,8 @@ def dataset_weeks():
 def dataset_weeks_large():
     """Large dataset with 5 years of weekly observations for 20 org units."""
     observations = [
-        Observation(
+        ObservationBase(
             feature_name="disease_cases",
-            id=t * 20 + loc,
-            dataset_id=1,
             period=periods_weeks_large[t],
             org_unit=org_units_large[loc],
             value=float(t + loc),
@@ -124,13 +119,13 @@ def dataset_weeks_large():
         for t in range(len(periods_weeks_large))
         for loc in range(len(org_units_large))
     ]
-    return DataSet(
+    return dataset_with(
+        observations,
         id=1,
         name="Large Test Dataset",
         type="Test Type",
         geojson=None,
         covariates=[],
-        observations=observations,
         created=None,
     )
 
@@ -230,19 +225,18 @@ def backtest_weeks(dataset_weeks, forecasts_weeks):
 @pytest.fixture
 def backtest_weeks_with_population(dataset_weeks, forecasts_weeks):
     """Like backtest_weeks, but the dataset also has a population for every cases observation."""
-    # Fresh Observation objects: reusing dataset_weeks' would move them out of that dataset.
     observations = [
-        Observation(feature_name=feature, dataset_id=1, period=obs.period, org_unit=obs.org_unit, value=value)
-        for i, obs in enumerate(dataset_weeks.observations)
+        ObservationBase(feature_name=feature, period=obs.period, org_unit=obs.org_unit, value=value)
+        for i, obs in enumerate(attached_observations(dataset_weeks))
         for feature, value in (("disease_cases", obs.value), ("population", 1000.0 * (i + 1)))
     ]
-    dataset = DataSet(
+    dataset = dataset_with(
+        observations,
         id=dataset_weeks.id,
         name=dataset_weeks.name,
         type=dataset_weeks.type,
         geojson=None,
         covariates=[],
-        observations=observations,
         created=None,
     )
     return Backtest(

@@ -82,6 +82,7 @@ dataset_table = sa.table(
     sa.column("geojson", sa.String),
     sa.column("target_column", sa.String),
     sa.column("masked_ranges", sa.JSON),
+    sa.column("data_sources", sa.JSON),
     sa.column("storage_path", sa.String),
     sa.column("sha256", sa.String),
     sa.column("spec_version", sa.String),
@@ -222,8 +223,14 @@ def _write_dataset(connection: sa.Connection, dataset_id: int, root: Path) -> tu
         "target_column": dataset.target_column or "disease_cases",
         "masked_ranges": dataset.masked_ranges or [],
     }
+    columns = {
+        source["covariate"]: {"dhis2_data_element": source["data_element_id"]}
+        for source in dataset.data_sources or []
+        if isinstance(source, dict) and {"covariate", "data_element_id"} <= source.keys()
+    }
     folder = root / uuid.uuid4().hex
-    sha256 = _write_folder(folder, observations, json.loads(dataset.geojson) if dataset.geojson else None, info)
+    geojson = json.loads(dataset.geojson) if dataset.geojson else None
+    sha256 = _write_folder(folder, observations, geojson, info, columns)
     try:
         _check_file(folder / "observations.parquet", observations, int(frame["value"].notna().sum()))
     except BaseException:
@@ -325,7 +332,9 @@ def _typed_locations(table: pa.Table) -> pa.Table:
     return table
 
 
-def _write_folder(folder: Path, observations: pd.DataFrame, geojson: dict | None, info: dict) -> str:
+def _write_folder(
+    folder: Path, observations: pd.DataFrame, geojson: dict | None, info: dict, columns: dict[str, dict]
+) -> str:
     """Write a version 1 dataset folder under a temporary name, rename it, and return the observations file's hash."""
     temporary = folder.with_name(f".tmp-{folder.name}")
     try:
@@ -333,7 +342,7 @@ def _write_folder(folder: Path, observations: pd.DataFrame, geojson: dict | None
         keys = {
             b"chap.spec_version": SPEC_VERSION.encode(),
             b"chap.dataset": json.dumps(info).encode(),
-            b"chap.columns": b"{}",
+            b"chap.columns": json.dumps(columns).encode(),
             b"chap.provenance": b"{}",
         }
         observations = observations.sort_values(["location", "time_period"], kind="stable")
@@ -367,10 +376,10 @@ def _write_folder(folder: Path, observations: pd.DataFrame, geojson: dict | None
             locations, columns=["location", *LOCATION_PROPERTIES, "geometry"], geometry="geometry", crs=4326
         ).to_parquet(locations_path, index=False)
         table = _typed_locations(pq.read_table(locations_path))
-        # As the writer of version 1 does: the locations file carries the default dataset settings.
+        # As the writer of version 1 does: the locations file carries the default dataset settings and no columns.
         default_info = {"name": None, "target_column": "disease_cases", "masked_ranges": []}
         table = table.replace_schema_metadata(
-            {**(table.schema.metadata or {}), **keys, b"chap.dataset": json.dumps(default_info).encode()}
+            {**(table.schema.metadata or {}), **keys, b"chap.dataset": json.dumps(default_info).encode(), b"chap.columns": b"{}"}
         )
         pq.write_table(table, locations_path, compression="zstd")
 

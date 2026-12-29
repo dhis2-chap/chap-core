@@ -12,6 +12,7 @@ pandas drops that metadata, so it is always read from and written to the Arrow s
 import io
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -26,8 +27,9 @@ from shapely.errors import GEOSException
 from shapely.geometry import shape
 
 from chap_core.api_types import FeatureCollectionModel
-from chap_core.database.dataset_tables import MaskedRange
+from chap_core.database.dataset_tables import DataSource, MaskedRange
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
+from chap_core.time_period import PeriodRange
 
 SPEC_VERSION = "1"
 PARQUET_MAGIC = b"PAR1"
@@ -87,15 +89,31 @@ class DatasetFileMetadata(BaseModel):
     provenance: dict[str, Any] = Field(default_factory=dict)
 
 
-def read_metadata(schema_metadata: dict[bytes, bytes] | None) -> DatasetFileMetadata:
-    """Read the ``chap.*`` keys; a file without them gets the defaults. Other keys are left alone."""
+def columns_with_data_sources(
+    columns: dict[str, ColumnInfo], data_sources: list[DataSource] | None
+) -> dict[str, ColumnInfo]:
+    """``columns`` with the DHIS2 data element of each one taken from ``data_sources`` and from nowhere else."""
+    elements = {source.covariate: source.data_element_id for source in data_sources or []}
+    return {
+        name: columns.get(name, ColumnInfo()).model_copy(update={"dhis2_data_element": elements.get(name)})
+        for name in [*columns, *(name for name in elements if name not in columns)]
+    }
+
+
+def read_metadata(
+    schema_metadata: dict[bytes, bytes] | None, max_bytes: int | None = MAX_METADATA_BYTES
+) -> DatasetFileMetadata:
+    """Read the ``chap.*`` keys; a file without them gets the defaults. Other keys are left alone.
+
+    ``max_bytes`` limits each key. Pass ``None`` for a file Chap wrote itself.
+    """
     raw = {}
     for key, value in (schema_metadata or {}).items():
         if not key.startswith(b"chap."):
             continue
         name = key.decode(errors="replace")
-        if len(value) > MAX_METADATA_BYTES:
-            raise DatasetFileError(f"{name} is larger than {MAX_METADATA_BYTES} bytes")
+        if max_bytes is not None and len(value) > max_bytes:
+            raise DatasetFileError(f"{name} is larger than {max_bytes} bytes")
         try:
             raw[name] = value.decode()
         except UnicodeDecodeError as e:
@@ -104,13 +122,23 @@ def read_metadata(schema_metadata: dict[bytes, bytes] | None) -> DatasetFileMeta
     if version is not None and version != SPEC_VERSION:
         raise DatasetFileError(f"{KEY_SPEC_VERSION} is {version!r}; this Chap reads version {SPEC_VERSION!r}")
     try:
-        return DatasetFileMetadata(
+        metadata = DatasetFileMetadata(
             dataset=json.loads(raw.get(KEY_DATASET, "{}")),
             columns=json.loads(raw.get(KEY_COLUMNS, "{}")),
             provenance=json.loads(raw.get(KEY_PROVENANCE, "{}")),
         )
-    except (json.JSONDecodeError, PydanticValidationError) as e:
+        # The metadata is stored and returned as JSON, so refuse what Python reads but cannot write back:
+        # NaN and infinity, lone surrogates, and very deep nesting.
+        metadata.model_dump_json()
+        json.dumps(metadata.provenance, allow_nan=False)
+    except (ValueError, RecursionError) as e:
         raise DatasetFileError(f"Invalid chap.* metadata: {e}") from e
+    return metadata
+
+
+def _compact_json(value: Any) -> str:
+    """JSON without spaces or escaped letters, so a key read within the size limit is also written within it."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def metadata_keys(metadata: DatasetFileMetadata) -> dict[bytes, bytes]:
@@ -118,8 +146,10 @@ def metadata_keys(metadata: DatasetFileMetadata) -> dict[bytes, bytes]:
     keys = {
         KEY_SPEC_VERSION: SPEC_VERSION,
         KEY_DATASET: metadata.dataset.model_dump_json(),
-        KEY_COLUMNS: json.dumps({name: info.model_dump(exclude_none=True) for name, info in metadata.columns.items()}),
-        KEY_PROVENANCE: json.dumps(metadata.provenance),
+        KEY_COLUMNS: _compact_json(
+            {name: info.model_dump(exclude_none=True) for name, info in metadata.columns.items()}
+        ),
+        KEY_PROVENANCE: _compact_json(metadata.provenance),
     }
     return {key.encode(): value.encode() for key, value in keys.items()}
 
@@ -278,6 +308,11 @@ def write_dataset_files(
     return write_frame_files(observations_frame(dataset), directory, metadata, polygons)
 
 
+def _period_ids(periods: Any) -> Sequence[str]:
+    # Every location usually has the same range, and a range computes its ids only once.
+    return periods.ids if isinstance(periods, PeriodRange) else [period.id for period in periods]
+
+
 def observations_frame(dataset: DataSet) -> pd.DataFrame:
     """The wide observations of ``dataset``: ``location``, ``time_period``, then one column per feature."""
     features = list(dataset.field_names())
@@ -285,7 +320,7 @@ def observations_frame(dataset: DataSet) -> pd.DataFrame:
         pd.DataFrame(
             {
                 "location": location,
-                "time_period": [period.id for period in data.time_period],
+                "time_period": _period_ids(data.time_period),
                 **{name: getattr(data, name) for name in features},
             }
         )
@@ -318,6 +353,18 @@ def _typed_locations(table: pa.Table) -> pa.Table:
     return table
 
 
+def _write_observations(table: pa.Table, where: Path | io.BytesIO, metadata: DatasetFileMetadata) -> None:
+    table = table.replace_schema_metadata({**(table.schema.metadata or {}), **metadata_keys(metadata)})
+    pq.write_table(table, where, compression="zstd", row_group_size=ROW_GROUP_SIZE, write_page_index=True)
+
+
+def observations_with_metadata(path: Path, metadata: DatasetFileMetadata) -> bytes:
+    """The observations file at ``path`` with its ``chap.*`` keys replaced by those of ``metadata``."""
+    buffer = io.BytesIO()
+    _write_observations(pq.read_table(path), buffer, metadata)
+    return buffer.getvalue()
+
+
 def write_frame_files(
     observations: pd.DataFrame,
     directory: Path,
@@ -333,9 +380,8 @@ def write_frame_files(
     directory.mkdir(parents=True, exist_ok=True)
     observations = observations.sort_values(["location", "time_period"], kind="stable")
     table = pa.Table.from_pandas(observations, preserve_index=False)
-    table = table.replace_schema_metadata({**(table.schema.metadata or {}), **metadata_keys(metadata)})
     observations_path = directory / "observations.parquet"
-    pq.write_table(table, observations_path, compression="zstd", row_group_size=ROW_GROUP_SIZE, write_page_index=True)
+    _write_observations(table, observations_path, metadata)
 
     locations_path = directory / "locations.parquet"
     rows = []

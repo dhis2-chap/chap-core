@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
-from tests.dataset_rows import move_all
+from tests.stored_datasets import store_datasets
 from chap_core.assessment.backtest_plots.db_dimensions import (
     HorizonDistanceDimension,
     LocationDimension,
@@ -33,7 +33,7 @@ def db_session(backtest):
     with Session(engine) as session:
         session.add(backtest)
         session.commit()
-        move_all(session)
+        store_datasets(session)
         session.refresh(backtest)
         yield session
 

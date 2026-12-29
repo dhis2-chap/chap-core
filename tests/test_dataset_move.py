@@ -5,7 +5,7 @@ from sqlmodel import Session, select
 
 from chap_core.database import dataset_store
 from chap_core.database.dataset_manager import DataSetManager
-from chap_core.database.dataset_tables import DataSet, DataSetCreateInfo, Observation
+from chap_core.database.dataset_tables import DataSet, DataSetCreateInfo, DataSource, Observation
 from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelTemplateDB
 from chap_core.database.tables import Backtest, BacktestSpecification
 from tests.dataset_rows import move_all, move_revision
@@ -40,6 +40,22 @@ def _backtest_dataset_id(session, backtest_id) -> int:
 
 def _observations(session, dataset_id):
     return {(o.org_unit, o.period, o.feature_name): o.value for o in DataSetManager(session).observations(dataset_id)}
+
+
+def test_a_moved_dataset_has_its_data_sources_in_the_file(engine, health_population_data, move_to_rows):
+    info = DataSetCreateInfo(
+        name="old", data_sources=[DataSource(covariate="disease_cases", data_element_id="DeCases0001")]
+    )
+    with Session(engine) as session:
+        manager = DataSetManager(session)
+        dataset_id = manager.save_dataset(info, health_population_data, None)
+        before = manager.file_metadata(dataset_id)
+        move_to_rows(session, dataset_id)
+
+        assert move_all(session) == 1
+
+        assert before.columns["disease_cases"].dhis2_data_element == "DeCases0001"
+        assert manager.file_metadata(dataset_id) == before
 
 
 def test_a_moved_dataset_keeps_its_id_and_the_backtests_that_point_at_it(engine, health_population_data, move_to_rows):

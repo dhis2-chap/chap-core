@@ -19,16 +19,26 @@ import dataclasses
 import hashlib
 import json
 import logging
-import tempfile
 import zipfile
 from io import BytesIO
-from pathlib import Path as FilePath
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Path, Query, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    UploadFile,
+)
 from pandas.api.types import is_numeric_dtype
 from pydantic import ValidationError as PydanticValidationError
 from redis.exceptions import RedisError
@@ -48,7 +58,7 @@ from chap_core.assessment.weather_providers import resolve_weather_provider
 from chap_core.auth.permissions import Permission
 from chap_core.data import DataSet as InMemoryDataSet
 from chap_core.database.database import SessionWrapper
-from chap_core.database.dataset_manager import DataSetInUseError, DataSetManager
+from chap_core.database.dataset_manager import DataSetInUseError, DataSetManager, file_metadata_of
 from chap_core.database.dataset_tables import (
     DataSet,
     DataSetCreateInfo,
@@ -86,13 +96,10 @@ from chap_core.exceptions import BaselineTemplateConflict, ModelTemplateRevision
 from chap_core.file_io.dataset_files import (
     MAX_FILE_BYTES,
     MAX_UPLOAD_BYTES,
-    ColumnInfo,
     DatasetFileError,
-    DatasetFileMetadata,
-    DatasetInfo,
+    observations_with_metadata,
     read_locations,
     read_observations,
-    write_dataset_files,
 )
 from chap_core.geometry import Polygons
 from chap_core.rest_api.authorization import ensure, require
@@ -152,7 +159,7 @@ from ...leaderboard_models import (
     ReferenceModelResult,
     list_metric_info,
 )
-from .analytics import import_dataset, validate_full_dataset
+from .analytics import read_dataset_to_import, validate_full_dataset
 from .dependencies import (
     check_masked_ranges_match,
     get_job_request,
@@ -939,17 +946,21 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
     """Load a dataset together with every observation it contains, so you can audit what was imported or re-export it.
 
     NaN/inf values are coerced to JSON ``null`` so the response is always parseable.
+    ``provenance`` is what an uploaded file said about where the data came from, and empty otherwise.
     Heavier than the listing — for casual browsing, prefer ``/datasets``. 404 if the id
     is unknown.
     """
     dataset = session.get(DataSet, dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    observations = DataSetManager(session).observations(dataset_id)
-    assert len(observations) > 0
+    manager = DataSetManager(session)
+    observations = manager.observations(dataset_id)
     for obs in observations:
         obs.value = obs.value if obs.value is None or np.isfinite(obs.value) else None
-    return DataSetWithObservations.model_validate(dataset.model_dump() | {"observations": observations})
+    provenance = manager.file_metadata(dataset_id).provenance
+    return DataSetWithObservations.model_validate(
+        dataset.model_dump() | {"observations": observations, "provenance": provenance}
+    )
 
 
 @router.post(
@@ -1009,6 +1020,7 @@ async def create_dataset_from_files(
     dry_run: bool = Query(
         False, description="If True, only run validation and do not import the dataset", alias="dryRun"
     ),
+    session: Session = Depends(get_session),
 ) -> ImportSummaryResponse:
     """Import a dataset from two uploaded files: ``observations`` (Parquet) and ``locations`` (GeoParquet or GeoJSON).
 
@@ -1017,12 +1029,15 @@ async def create_dataset_from_files(
     file has one row (or feature) per location, keyed by ``location``.
 
     Dataset settings come from the observations file's ``chap.*`` Parquet metadata: the name,
-    target column (default ``disease_cases``), masked ranges, and a DHIS2 data element per column.
-    Without a name, the file name is used. Validation, the rejection summary, ``dryRun`` and the
-    queued import work as in ``POST /v1/analytics/make-dataset``.
+    target column (default ``disease_cases``), masked ranges, a DHIS2 data element per column, and
+    the provenance. Without a name, the file name is used. Validation, the rejection summary and ``dryRun``
+    work as in ``POST /v1/analytics/make-dataset``.
+
+    The dataset is stored before the answer, which holds its id in ``datasetId``. There is no job:
+    ``id`` is ``null``.
     """
     uploads = await _read_dataset_file_parts(request)
-    return await run_in_threadpool(_import_dataset_files, uploads, dry_run)
+    return await run_in_threadpool(_import_dataset_files, uploads, dry_run, session)
 
 
 async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, bytes]]:
@@ -1073,13 +1088,11 @@ async def _read_dataset_file_parts(request: Request) -> dict[str, tuple[str, byt
         await form.close()
 
 
-def _import_dataset_files(uploads: dict[str, tuple[str, bytes]], dry_run: bool) -> ImportSummaryResponse:
-    """Read both files, turn them into a make-dataset request, and import it the same way."""
+def _import_dataset_files(
+    uploads: dict[str, tuple[str, bytes]], dry_run: bool, session: Session
+) -> ImportSummaryResponse:
+    """Read both files, check them as a make-dataset request, and store the dataset unless this is a dry run."""
     observations_name = uploads["observations"][0]
-    files = {
-        name: {"filename": filename, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-        for name, (filename, data) in uploads.items()
-    }
     try:
         frame, metadata = read_observations(uploads["observations"][1])
         geojson = read_locations(uploads["locations"][1])
@@ -1109,11 +1122,18 @@ def _import_dataset_files(uploads: dict[str, tuple[str, bytes]], dry_run: bool) 
         )
     except PydanticValidationError as e:
         raise HTTPException(status_code=422, detail=json.loads(e.json(include_url=False))) from e
-    # The job keeps its request for 7 days; keep a description of the files, never their contents.
-    original_request = files | {
-        "metadata": {"dataset": metadata.dataset.model_dump(mode="json"), "columns": sorted(metadata.columns)}
-    }
-    return import_dataset(make_request, original_request, dry_run)
+    _, dataset, rejected = read_dataset_to_import(make_request, dry_run)
+    summary = ImportSummaryResponse(id=None, imported_count=len(list(dataset.locations())), rejected=rejected)
+    if not dry_run:
+        make_request.type = "evaluation"
+        summary.dataset_id = DataSetManager(session).save_dataset(
+            DataSetCreateInfo(**make_request.model_dump(include=set(DataSetCreateInfo.model_fields))),
+            dataset,
+            polygons=geojson,
+            created_manually=True,
+            file_metadata=metadata,
+        )
+    return summary
 
 
 @router.post(
@@ -1155,6 +1175,19 @@ def create_dataset_csv(
     return DataBaseResponse(id=dataset_id)
 
 
+def _dataset_frame(session: Session, dataset_id: int) -> pd.DataFrame:
+    """A dataset with one row per region and time period, the periods as text. No rows if it has no observations."""
+    dataset = session.get(DataSet, dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    manager = DataSetManager(session)
+    if manager.any_period(dataset_id) is None:
+        return pd.DataFrame(columns=["time_period", *dataset.covariates, "parent", "location"])
+    df = manager.to_dataset(dataset_id).to_pandas()
+    df["time_period"] = df["time_period"].astype(str)
+    return df
+
+
 @router.get(
     "/datasets/{datasetId}/df",
     dependencies=[require(Permission.EXPORT_DATASETS)],
@@ -1168,12 +1201,7 @@ def get_dataset_df(dataset_id: Annotated[int, Path(alias="datasetId")], session:
     consumer wants to drop the result into ``pd.DataFrame``. Non-finite values come
     through as JSON ``null``. 404 if the dataset id is unknown.
     """
-    if session.get(DataSet, dataset_id) is None:
-        raise HTTPException(status_code=404, detail="Dataset not found")
-    in_memory_dataset = DataSetManager(session).to_dataset(dataset_id)
-    df = in_memory_dataset.to_pandas()
-    # Convert time_period column to strings for proper serialization
-    df["time_period"] = df["time_period"].astype(str)
+    df = _dataset_frame(session, dataset_id)
     records = df.to_dict(orient="records")
     # NaN floats are not JSON-serialisable; surface them as JSON null instead.
     # Done after to_dict because reassigning None into a float column re-casts it to NaN.
@@ -1196,18 +1224,19 @@ def get_dataset_csv(dataset_id: Annotated[int, Path(alias="datasetId")], session
     Use this when a user wants to pull the imported data out for use in Excel, R,
     pandas, or any other offline tool. 404 if the dataset id is unknown.
     """
-    if session.get(DataSet, dataset_id) is None:
-        raise HTTPException(status_code=404, detail="Dataset not found")
-    in_memory_dataset = DataSetManager(session).to_dataset(dataset_id)
-    df = in_memory_dataset.to_pandas()
-    df["time_period"] = df["time_period"].astype(str)
-
+    df = _dataset_frame(session, dataset_id)
     csv_content = df.to_csv(index=False)
     return StreamingResponse(
         iter([csv_content]),
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename=dataset_{dataset_id}.csv"},
     )
+
+
+def _matches_etag(if_none_match: str | None, version: str) -> bool:
+    """Whether an ``If-None-Match`` header, ``*`` or a list of weak or strong tags, names ``version``."""
+    tags = [tag.strip().removeprefix("W/") for tag in (if_none_match or "").split(",")]
+    return "*" in tags or f'"{version}"' in tags
 
 
 @router.get(
@@ -1219,39 +1248,50 @@ def get_dataset_csv(dataset_id: Annotated[int, Path(alias="datasetId")], session
 def get_dataset_files(
     dataset_id: Annotated[int, Path(alias="datasetId")],
     file_format: Literal["parquet"] = Query("parquet", alias="format", description="Format of the files in the zip."),
+    if_none_match: str | None = Header(None, description="The `ETag` of a download the client already has."),
     session: Session = Depends(get_session),
 ) -> Response:
     """Download a dataset as ``dataset_{id}_parquet.zip``, holding ``observations.parquet`` and ``locations.parquet``.
 
     The files are in the format ``POST /v1/crud/datasets/files`` imports, with the dataset's name,
-    target column, masked ranges and data sources in the observations file's ``chap.*`` metadata,
+    target column, masked ranges, data sources and provenance in the observations file's ``chap.*`` metadata,
     so the two files import back to the same dataset when they are within the upload's limits.
+    The import refuses a dataset with no observations, and rejects locations without a polygon.
     404 if the dataset id is unknown.
+
+    The files are the stored ones, sent as they are. The answer has an ``ETag``; send it back in
+    ``If-None-Match`` to get 304 without the files when the dataset has not changed.
     """
     stored = session.get(DataSet, dataset_id)
     if stored is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    dataset = DataSetManager(session).to_dataset(dataset_id)
-    metadata = DatasetFileMetadata(
-        dataset=DatasetInfo(
-            name=stored.name, target_column=stored.target_column, masked_ranges=stored.masked_ranges or []
-        ),
-        columns={
-            source.covariate: ColumnInfo(dhis2_data_element=source.data_element_id)
-            for source in stored.data_sources or []
-        },
-    )
+    manager = DataSetManager(session)
+    observations, locations = manager.stored_files(dataset_id)
+    stored_metadata = manager.file_metadata(dataset_id)
+    metadata = file_metadata_of(stored, stored_metadata)
+    # A file stored by an older version may lack settings that are on the dataset's row, such as the data sources.
+    outdated = metadata != stored_metadata
+    headers = {"Content-Disposition": f"attachment; filename=dataset_{dataset_id}_{file_format}.zip"}
+    if stored.sha256:
+        version = stored.sha256
+        if outdated:
+            version = hashlib.sha256(f"{version}{metadata.model_dump_json()}".encode()).hexdigest()
+        # Weak, because the zip around the same files can differ, for example in the times it records.
+        headers["ETag"] = f'W/"{version}"'
+        if _matches_etag(if_none_match, version):
+            return Response(status_code=304, headers={"ETag": headers["ETag"]})
     buffer = BytesIO()
-    with tempfile.TemporaryDirectory() as directory:
-        paths = write_dataset_files(dataset, FilePath(directory), metadata)
-        # The Parquet files are already compressed, so the zip only stores them.
-        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
-            for path in paths:
-                archive.write(path, arcname=path.name)
+    # The Parquet files are already compressed, so the zip only stores them.
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        if outdated:
+            archive.writestr(observations.name, observations_with_metadata(observations, metadata))
+        else:
+            archive.write(observations, arcname=observations.name)
+        archive.write(locations, arcname=locations.name)
     return Response(
         content=buffer.getvalue(),
         media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename=dataset_{dataset_id}_{file_format}.zip"},
+        headers=headers,
     )
 
 
