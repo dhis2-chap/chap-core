@@ -14,7 +14,7 @@ from sqlmodel import Session, select
 
 from chap_core.database import dataset_store
 from chap_core.database.database import check_dataset_folders
-from chap_core.database.dataset_manager import DataSetFilesMissingError, DataSetManager
+from chap_core.database.dataset_manager import DataSetFilesMissingError, DataSetManager, DataSetWithoutFilesError
 from chap_core.database.dataset_tables import DataSet, DataSetCreateInfo, Observation
 from chap_core.file_io.dataset_files import SPEC_VERSION
 from chap_core.rest_api.app import app
@@ -306,32 +306,53 @@ def test_reading_a_dataset_whose_folder_is_missing_names_the_dataset(engine, hea
             assert error.value.storage_path == storage_path
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/v1/crud/datasets/{id}",
-        "/v1/crud/datasets/{id}/df",
-        "/v1/crud/datasets/{id}/csv",
-        "/v1/crud/datasets/{id}/files",
-        "/v1/analytics/actual-cases/{id}?isDatasetId=true",
-    ],
-)
+def _get(engine, path):
+    def get_test_session():
+        with Session(engine) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = get_test_session
+    try:
+        return TestClient(app).get(path)
+    finally:
+        app.dependency_overrides.clear()
+
+
+DATASET_READ_PATHS = [
+    "/v1/crud/datasets/{id}",
+    "/v1/crud/datasets/{id}/df",
+    "/v1/crud/datasets/{id}/csv",
+    "/v1/crud/datasets/{id}/files",
+    "/v1/analytics/actual-cases/{id}?isDatasetId=true",
+]
+
+
+@pytest.mark.parametrize("path", DATASET_READ_PATHS)
 def test_dataset_endpoints_answer_410_when_the_folder_is_missing(file_engine, health_population_data, path):
     dataset_id = _save(file_engine, health_population_data, "lost")
     with Session(file_engine) as session:
         dataset_store.remove_dataset_folder(_storage_path(DataSetManager(session), dataset_id))
 
-    def get_test_session():
-        with Session(file_engine) as session:
-            yield session
+    response = _get(file_engine, path.format(id=dataset_id))
 
-    app.dependency_overrides[get_session] = get_test_session
-    try:
-        response = TestClient(app).get(path.format(id=dataset_id))
-    finally:
-        app.dependency_overrides.clear()
     assert response.status_code == 410, response.text
     assert response.json()["detail"].startswith(f"The files of dataset {dataset_id} are missing on the server.")
+
+
+@pytest.mark.parametrize("path", DATASET_READ_PATHS)
+def test_dataset_endpoints_answer_410_for_a_dataset_an_older_worker_saved(
+    file_engine, health_population_data, move_to_rows, path
+):
+    dataset_id = _save(file_engine, health_population_data, "late")
+    with Session(file_engine) as session:
+        move_to_rows(session, dataset_id)
+
+    response = _get(file_engine, path.format(id=dataset_id))
+
+    assert response.status_code == 410, response.text
+    detail = response.json()["detail"]
+    assert detail.startswith(f"Dataset {dataset_id} has no files")
+    assert detail.endswith("Import it again and delete this one.")
 
 
 def test_the_write_check_creates_the_datasets_folder_and_leaves_it_empty(dataset_file_storage):
@@ -379,7 +400,7 @@ def test_startup_logs_a_dataset_an_older_worker_saved_after_the_move(
 
         assert manager.datasets_without_files() == [late_id]
         assert f"1 dataset(s) have no files and cannot be read: {late_id}." in caplog.text
-        with pytest.raises(RuntimeError, match=f"Dataset {late_id} has no files.*Import it again"):
+        with pytest.raises(DataSetWithoutFilesError, match=f"Dataset {late_id} has no files.*Import it again"):
             manager.observations(late_id)
         assert manager.observations(kept_id)
 
