@@ -1,5 +1,6 @@
 import pytest
 
+from chap_core.database.dataset_tables import attached_observations
 from chap_core.simulation.naive_simulator import (
     DatasetDimensions,
     AdditiveSimulator,
@@ -21,7 +22,7 @@ def dims():
 def test_additive_simulator(dims):
     simulator = AdditiveSimulator()
     dataset = simulator.simulate(dims)
-    assert len(dataset.observations) == len(dims.locations) * len(dims.time_periods)
+    assert len(attached_observations(dataset)) == len(dims.locations) * len(dims.time_periods)
 
 
 def test_forecast_simulator(dims):

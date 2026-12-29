@@ -1,3 +1,4 @@
+from chap_core.database.dataset_tables import attached_observations
 from chap_core.assessment.flat_representations import (
     convert_backtest_observations_to_flat_observations,
     convert_backtest_to_flat_forecasts,
@@ -12,11 +13,11 @@ def test_convert_backtest_to_flat_forecast(backtest_weeks_large):
     """
     backtest = backtest_weeks_large
     flat_forecasts = convert_backtest_to_flat_forecasts(backtest.forecasts)
-    flat_observations = convert_backtest_observations_to_flat_observations(backtest.dataset.observations)
+    flat_observations = convert_backtest_observations_to_flat_observations(attached_observations(backtest.dataset))
 
     assert list(flat_forecasts.columns) == ["location", "time_period", "horizon_distance", "sample", "forecast"]
     assert list(flat_observations.columns) == ["location", "time_period", "disease_cases"]
-    assert len(flat_observations) == len(backtest.dataset.observations)
+    assert len(flat_observations) == len(attached_observations(backtest.dataset))
 
 
 def test_max_horizon_distance(forecasts):

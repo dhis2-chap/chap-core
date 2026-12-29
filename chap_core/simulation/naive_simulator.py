@@ -13,7 +13,7 @@ from numpy.random import normal, poisson
 
 from chap_core.assessment.evaluation import RECORDED_CHAP_VERSION
 from chap_core.assessment.flat_representations import max_horizon_distance
-from chap_core.database.dataset_tables import DataSet, Observation
+from chap_core.database.dataset_tables import DataSet, ObservationBase, attach_observations, attached_observations
 from chap_core.database.tables import Backtest, BacktestForecast, BacktestSpecification
 
 
@@ -55,15 +55,15 @@ class AdditiveSimulator(Simulator):
         observations = []
         for feature_name in feature_names:
             observations.extend(self.simulate_observations(data_dims, feature_name))
-        return DataSet(
-            name="Simulated DataSet", covariates=[*data_dims.features, data_dims.target], observations=observations
-        )
+        dataset = DataSet(name="Simulated DataSet", covariates=[*data_dims.features, data_dims.target])
+        attach_observations(dataset, observations)
+        return dataset
 
-    def simulate_observations(self, data_dims: DatasetDimensions, feature_name) -> list[Observation]:
+    def simulate_observations(self, data_dims: DatasetDimensions, feature_name) -> list[ObservationBase]:
         values = self.generate_raw(data_dims)
         values = np.exp(values).astype(int)
         observations = [
-            Observation(
+            ObservationBase(
                 period=data_dims.time_periods[time_idx],
                 org_unit=data_dims.locations[loc_idx],
                 feature_name=feature_name,
@@ -112,7 +112,7 @@ class BacktestSimulator:
     def simulate_split(self, dataset: DataSet, periods: list[str]) -> list[Any]:
         forecasts = []
         split_period = periods[0]
-        for observation in dataset.observations:
+        for observation in attached_observations(dataset):
             if observation.period not in periods:
                 continue
 

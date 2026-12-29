@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlmodel import SQLModel
 
-from tests.dataset_rows import move_all
+from tests.stored_datasets import dataset_with, store_datasets
 from chap_core import util
 from chap_core.api_types import RequestV1
 from chap_core.assessment.dataset_splitting import train_test_generator
@@ -621,7 +621,7 @@ def signal_prediction():
     from chap_core.database.signal_tables import SignalLevel, SignalPolicy
     from chap_core.database.database import SessionWrapper
     from chap_core.database.model_template_seed import seed_builtin_models
-    from chap_core.database.dataset_tables import DataSet, Observation
+    from chap_core.database.dataset_tables import ObservationBase
     from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelTemplateDB
     from chap_core.database.tables import (
         Backtest,
@@ -640,15 +640,17 @@ def signal_prediction():
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
         template = ModelTemplateDB(name="signal-model", version="1")
-        dataset = DataSet(
-            name="signal-history",
-            covariates=["disease_cases"],
-            observations=[
-                Observation(period=f"{year}-{month:02d}", org_unit=location, value=value, feature_name="disease_cases")
+        dataset = dataset_with(
+            [
+                ObservationBase(
+                    period=f"{year}-{month:02d}", org_unit=location, value=value, feature_name="disease_cases"
+                )
                 for location in ["A", "B"]
                 for year, value in [(2022, 10.0), (2023, 20.0)]
                 for month in range(1, 13)
             ],
+            name="signal-history",
+            covariates=["disease_cases"],
         )
         policy = SignalPolicy(
             name="signal-policy",
@@ -700,7 +702,7 @@ def signal_prediction():
         )
         session.add(prediction)
         session.commit()
-        move_all(session)
+        store_datasets(session)
         # Setup runs also forecast with the default baseline model.
         seed_builtin_models(SessionWrapper(session=session))
         yield session, prediction

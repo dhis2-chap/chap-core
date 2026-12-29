@@ -2,6 +2,7 @@
 
 import pandas as pd
 
+from chap_core.database.dataset_tables import attached_observations
 from chap_core.assessment.evaluation import Evaluation, ModelCard
 from chap_core.assessment.flat_representations import (
     convert_backtest_observations_to_flat_observations,
@@ -50,7 +51,9 @@ class TestEvaluation:
         evaluation = Evaluation.from_backtest(backtest)
 
         flat_data = evaluation.to_flat()
-        expected_observations_df = convert_backtest_observations_to_flat_observations(backtest.dataset.observations)
+        expected_observations_df = convert_backtest_observations_to_flat_observations(
+            attached_observations(backtest.dataset)
+        )
 
         pd.testing.assert_frame_equal(flat_data.observations, expected_observations_df, check_dtype=False)
 

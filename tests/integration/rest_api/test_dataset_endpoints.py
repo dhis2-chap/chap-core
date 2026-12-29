@@ -34,7 +34,7 @@ from chap_core.rest_api.db_worker_functions import (
     run_prediction,
 )
 from chap_core.spatio_temporal_data.converters import observations_to_dataset
-from tests.dataset_rows import move_all
+from tests.stored_datasets import store_datasets
 from tests.integration.rest_api.db_endpoint_helpers import (
     await_result_id,
     check_all_regions_rejected_dry_run,
@@ -650,7 +650,7 @@ def test_a_dataset_without_observations_reads_as_empty(clean_engine, dependency_
         dataset = DataSet(name="empty", covariates=["disease_cases", "rainfall"])
         session.add(dataset)
         session.commit()
-        move_all(session)
+        store_datasets(session)
         url = f"/v1/crud/datasets/{dataset.id}"
 
     responses = [client.get(url), client.get(f"{url}/df"), client.get(f"{url}/csv")]

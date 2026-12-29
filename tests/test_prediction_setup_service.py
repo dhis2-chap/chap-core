@@ -11,8 +11,8 @@ from __future__ import annotations
 import pytest
 from sqlmodel import Session, select
 
-from tests.dataset_rows import move_all
-from chap_core.database.dataset_tables import DataSet, Observation
+from tests.stored_datasets import dataset_with, store_datasets
+from chap_core.database.dataset_tables import DataSet, ObservationBase
 from chap_core.database.model_templates_and_config_tables import ConfiguredModelDB, ModelTemplateDB
 from chap_core.database.tables import (
     Backtest,
@@ -59,7 +59,7 @@ def _make_parents(session: Session) -> tuple[int, int, int]:
     session.commit()
     assert backtest.id is not None
     # As at startup: every dataset is stored as files, also one without observations.
-    move_all(session)
+    store_datasets(session)
     return backtest.id, model.id, dataset.id
 
 
@@ -386,16 +386,16 @@ def test_session_wrapper_add_predictions_upserts_setup_observations(engine):
         setup_id = setup.id
         dataset_ids = []
         for cases in (1.0, 2.0):
-            dataset = DataSet(
-                name=f"run with {cases}",
-                observations=[
-                    Observation(org_unit="loc_1", period="2024-01", feature_name="disease_cases", value=cases),
-                    Observation(org_unit="loc_1", period="2024-01", feature_name="rainfall", value=10.0),
+            dataset = dataset_with(
+                [
+                    ObservationBase(org_unit="loc_1", period="2024-01", feature_name="disease_cases", value=cases),
+                    ObservationBase(org_unit="loc_1", period="2024-01", feature_name="rainfall", value=10.0),
                 ],
+                name=f"run with {cases}",
             )
             session.add(dataset)
             session.commit()
-            move_all(session)
+            store_datasets(session)
             dataset_ids.append(dataset.id)
 
     class _Forecast:
@@ -434,13 +434,13 @@ def test_session_wrapper_add_predictions_keeps_prediction_when_concurrent_run_in
         setup = _create_default_setup(session, backtest_id)
         assert setup.id is not None
         setup_id = setup.id
-        dataset = DataSet(
+        dataset = dataset_with(
+            [ObservationBase(org_unit="loc_1", period="2024-01", feature_name="disease_cases", value=5.0)],
             name="run",
-            observations=[Observation(org_unit="loc_1", period="2024-01", feature_name="disease_cases", value=5.0)],
         )
         session.add(dataset)
         session.commit()
-        move_all(session)
+        store_datasets(session)
         dataset_id = dataset.id
 
     class _Forecast:
@@ -493,17 +493,17 @@ def test_session_wrapper_add_predictions_records_the_dataset_target_column(engin
         setup = _create_default_setup(session, backtest_id)
         assert setup.id is not None
         setup_id = setup.id
-        dataset = DataSet(
+        dataset = dataset_with(
+            [
+                ObservationBase(org_unit="loc_1", period="2024-01", feature_name="disease_cases", value=1.0),
+                ObservationBase(org_unit="loc_1", period="2024-01", feature_name="confirmed_cases", value=7.0),
+            ],
             name="confirmed cases",
             target_column="confirmed_cases",
-            observations=[
-                Observation(org_unit="loc_1", period="2024-01", feature_name="disease_cases", value=1.0),
-                Observation(org_unit="loc_1", period="2024-01", feature_name="confirmed_cases", value=7.0),
-            ],
         )
         session.add(dataset)
         session.commit()
-        move_all(session)
+        store_datasets(session)
         dataset_id = dataset.id
 
     class _Forecast:

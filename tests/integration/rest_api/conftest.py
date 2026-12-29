@@ -10,9 +10,9 @@ from geojson_pydantic import Point
 from sqlmodel import select, Session
 
 from chap_core.database.dataset_manager import DataSetManager
-from tests.dataset_rows import move_all
+from tests.stored_datasets import dataset_with, store_datasets
 from chap_core.api_types import FeatureCollectionModel, FeatureModel
-from chap_core.database.dataset_tables import DataSet, Observation, DataSource
+from chap_core.database.dataset_tables import DataSet, ObservationBase, DataSource
 from chap_core.database.tables import (
     Prediction,
     Backtest,
@@ -179,17 +179,17 @@ def seen_periods_weekly():
 
 
 @pytest.fixture
-def dataset_observations(feature_names: list[str], org_units: list[str], seen_periods: list[str]) -> list[Observation]:
+def dataset_observations(
+    feature_names: list[str], org_units: list[str], seen_periods: list[str]
+) -> list[ObservationBase]:
     return _generate_observations(feature_names, org_units, seen_periods)
 
 
 def _generate_observations(
-    feature_names: list[str], org_units: list[str], seen_periods: list[str], dataset_id: int = 1
-) -> list[Observation]:
+    feature_names: list[str], org_units: list[str], seen_periods: list[str]
+) -> list[ObservationBase]:
     observations = [
-        Observation(
-            org_unit=ou, feature_name=fn, period=tp, value=float(ou_id + np.sin(t % 12) / 2), dataset_id=dataset_id
-        )
+        ObservationBase(org_unit=ou, feature_name=fn, period=tp, value=float(ou_id + np.sin(t % 12) / 2))
         for ou_id, ou in enumerate(org_units)
         for fn in (feature_names + ["disease_cases"])
         for t, tp in enumerate(seen_periods)
@@ -200,9 +200,9 @@ def _generate_observations(
 @pytest.fixture
 def dataset_observations_weekly(
     feature_names: list[str], org_units: list[str], seen_periods_weekly: list[str]
-) -> list[Observation]:
+) -> list[ObservationBase]:
     observations = [
-        Observation(org_unit=ou, feature_name=fn, period=tp, value=float(ou_id + np.sin(t % 52) / 2), dataset_id=1)
+        ObservationBase(org_unit=ou, feature_name=fn, period=tp, value=float(ou_id + np.sin(t % 52) / 2))
         for ou_id, ou in enumerate(org_units)
         for fn in (feature_names + ["disease_cases"])
         for t, tp in enumerate(seen_periods_weekly)
@@ -216,18 +216,18 @@ def dataset(org_units, feature_names, seen_periods, dataset_observations, geojso
 
 
 def _make_dataset(
-    dataset_observations: list[Observation],
+    dataset_observations: list[ObservationBase],
     feature_names: list[str],
     geojson: FeatureCollectionModel,
     org_units: list[str],
     seen_periods: list[str],
     name="testing dataset",
 ) -> DataSet:
-    return DataSet(
+    return dataset_with(
+        dataset_observations,
         name=name,
         type="evaluation",
         geojson=geojson.model_dump_json(),
-        observations=dataset_observations,
         covariates=feature_names + ["disease_cases"],
         created=datetime.datetime.now(),
         data_sources=[DataSource(covariate=fn, data_element_id=f"de_{i}") for i, fn in enumerate(feature_names)],
@@ -261,9 +261,9 @@ def dataset_with_nans(org_units, feature_names, seen_periods, geojson):
 @pytest.fixture
 def dataset_wo_meta_observations(
     feature_names: list[str], org_units: list[str], seen_periods: list[str]
-) -> list[Observation]:
+) -> list[ObservationBase]:
     observations = [
-        Observation(org_unit=ou, feature_name=fn, period=tp, value=float(ou_id + np.sin(t % 12) / 2), dataset_id=1)
+        ObservationBase(org_unit=ou, feature_name=fn, period=tp, value=float(ou_id + np.sin(t % 12) / 2))
         for ou_id, ou in enumerate(org_units)
         for fn in (feature_names + ["disease_cases"])
         for t, tp in enumerate(seen_periods)
@@ -273,11 +273,11 @@ def dataset_wo_meta_observations(
 
 @pytest.fixture
 def dataset_wo_meta(org_units, feature_names, seen_periods, dataset_wo_meta_observations, geojson):
-    return DataSet(
+    return dataset_with(
+        dataset_wo_meta_observations,
         name="incomplete_dataset",
         type="evaluation",
         geojson=geojson.model_dump_json(),
-        observations=dataset_wo_meta_observations,
         covariates=feature_names + ["disease_cases"],
         created=datetime.datetime.now(),
         first_period=seen_periods[0],
@@ -438,10 +438,7 @@ def p_seeded_engine(
 ):
     from sqlmodel import Session
 
-    # The fixtures' observation objects are reused for requests; they must keep their values after
-    # the move to files deletes their rows.
-    with Session(base_engine, expire_on_commit=False) as session:
-        # Don't add observations separately - they will be added via the datasets
+    with Session(base_engine) as session:
         session.add(prediction)
         session.add(backtest)
         session.add(dataset)
@@ -449,7 +446,7 @@ def p_seeded_engine(
         session.add(dataset_with_nans)
         session.add(backtest_with_nans)
         session.commit()
-        move_all(session)
+        store_datasets(session)
         session.refresh(prediction)
         manager = DataSetManager(session)
         dataset_id = session.exec(select(DataSet.id).where(DataSet.name == "testing dataset")).one()
@@ -511,5 +508,5 @@ def weekly_dataset_id(
     dataset.period_type = "week"
     seeded_session.add(dataset)
     seeded_session.commit()
-    move_all(seeded_session)
+    store_datasets(seeded_session)
     return dataset.id

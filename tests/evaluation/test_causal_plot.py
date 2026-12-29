@@ -7,7 +7,8 @@ import pytest
 
 from chap_core.assessment.causal_plot import plot_counterfactual, plot_counterfactual_overlayed
 from chap_core.assessment.evaluation import Evaluation
-from chap_core.database.dataset_tables import DataSet, Observation
+from chap_core.database.dataset_tables import ObservationBase
+from tests.stored_datasets import dataset_with
 from chap_core.database.tables import Backtest, BacktestForecast, BacktestSpecification
 
 _EXAMPLE_DATA = Path(__file__).parent.parent.parent / "example_data"
@@ -21,17 +22,15 @@ def _load_vietnam_geojson(locations: list[str]) -> str:
 
 def _make_vietnam_evaluation(df: pd.DataFrame, periods: list[str], geojson: str, scale: float) -> Evaluation:
     obs = [
-        Observation(
+        ObservationBase(
             feature_name="disease_cases",
-            id=i,
-            dataset_id=1,
             period=row["time_period"],
             org_unit=row["location"],
             value=float(row["disease_cases"]),
         )
-        for i, (_, row) in enumerate(df.iterrows())
+        for _, row in df.iterrows()
     ]
-    dataset = DataSet(id=1, name="vietnam", type="test", geojson=geojson, covariates=[], observations=obs, created=None)
+    dataset = dataset_with(obs, id=1, name="vietnam", type="test", geojson=geojson, covariates=[], created=None)
     forecasts = [
         BacktestForecast(
             id=i,
@@ -163,17 +162,15 @@ def _make_vietnam_evaluation_with_history(
     last_train_period = periods[split_index - 1]
 
     obs = [
-        Observation(
+        ObservationBase(
             feature_name="disease_cases",
-            id=i,
-            dataset_id=1,
             period=row["time_period"],
             org_unit=row["location"],
             value=float(row["disease_cases"]),
         )
-        for i, (_, row) in enumerate(forecast_df.iterrows())
+        for _, row in forecast_df.iterrows()
     ]
-    dataset = DataSet(id=1, name="vietnam", type="test", geojson=geojson, covariates=[], observations=obs, created=None)
+    dataset = dataset_with(obs, id=1, name="vietnam", type="test", geojson=geojson, covariates=[], created=None)
     forecasts = [
         BacktestForecast(
             id=i,
@@ -200,15 +197,13 @@ def _make_vietnam_evaluation_with_history(
         metrics=[],
     )
     historical_observations = [
-        Observation(
+        ObservationBase(
             feature_name="disease_cases",
-            id=1000 + i,
-            dataset_id=1,
             period=row["time_period"],
             org_unit=row["location"],
             value=float(row["disease_cases"]),
         )
-        for i, (_, row) in enumerate(df[df["time_period"].isin(historical_periods)].iterrows())
+        for _, row in df[df["time_period"].isin(historical_periods)].iterrows()
     ]
     return Evaluation(backtest, historical_observations=historical_observations, historical_context_periods=split_index)
 

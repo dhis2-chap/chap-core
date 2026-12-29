@@ -1,5 +1,6 @@
 import itertools
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, cast
 
 from geojson_pydantic import (
     Feature,
@@ -9,7 +10,7 @@ from geojson_pydantic import (
 )
 from pydantic import ConfigDict, field_validator, model_validator
 from pydantic.alias_generators import to_camel
-from sqlalchemy import JSON, Column, Index, TypeDecorator, false
+from sqlalchemy import JSON, Column, Index, TypeDecorator, false, inspect
 from sqlmodel import Field, Relationship
 
 from chap_core.database.base_tables import CREATED_BY_DESCRIPTION, DBModel, PeriodID, UtcDatetime
@@ -262,6 +263,19 @@ class DataSet(DataSetBase, table=True):
     sha256: str | None = Field(default=None, description="SHA-256 of the stored observations file.")
     spec_version: str | None = Field(default=None, description="Version of the dataset file format it is stored in.")
     observations: list[Observation] = Relationship(back_populates="dataset", cascade_delete=True)
+
+
+_IN_MEMORY_OBSERVATIONS = "chap.observations"
+
+
+def attach_observations(dataset: DataSet, observations: Iterable[ObservationBase]) -> None:
+    """Keep observations with a dataset that is only in memory. Saving the dataset does not store them."""
+    cast("Any", inspect(dataset)).info[_IN_MEMORY_OBSERVATIONS] = list(observations)
+
+
+def attached_observations(dataset: DataSet) -> list[ObservationBase]:
+    """The observations given to :func:`attach_observations`; none for a dataset without them."""
+    return list(cast("Any", inspect(dataset)).info.get(_IN_MEMORY_OBSERVATIONS, []))
 
 
 class DataSetWithObservations(DataSetBase):
