@@ -178,12 +178,7 @@ def test_a_dataset_without_observations_downloads_as_files(clean_engine, depende
 
 def test_the_download_holds_the_settings_and_the_data_sources(import_worker, clean_engine):
     dataset_id = _upload(import_worker, "07-masked-ranges")
-    with Session(clean_engine) as session:
-        dataset = session.get(DataSet, dataset_id)
-        assert dataset is not None
-        dataset.data_sources = [DataSource(covariate="rainfall", data_element_id="de_rain")]
-        session.add(dataset)
-        session.commit()
+    _set_data_sources(clean_engine, dataset_id, [DataSource(covariate="rainfall", data_element_id="de_rain")])
 
     response = client.get(f"/v1/crud/datasets/{dataset_id}/files")
 
@@ -199,6 +194,62 @@ def test_the_download_holds_the_settings_and_the_data_sources(import_worker, cle
     assert elements == {"disease_cases": None, "population": None, "rainfall": "de_rain", "mean_temperature": None}
     assert metadata.columns["rainfall"].unit == "mm"
     assert metadata.columns["rainfall"].source == "ERA5-Land"
+
+
+def _set_data_sources(engine, dataset_id: int, data_sources: list[DataSource]) -> None:
+    """Change the data sources on the row only, so the stored file lacks them like one from an older version."""
+    with Session(engine) as session:
+        dataset = session.get(DataSet, dataset_id)
+        assert dataset is not None
+        dataset.data_sources = data_sources
+        session.add(dataset)
+        session.commit()
+
+
+@pytest.mark.parametrize("name", DATASETS)
+def test_the_download_holds_the_stored_files_byte_for_byte(import_worker, clean_engine, dataset_file_storage, name):
+    dataset_id = _upload(import_worker, name)
+    with Session(clean_engine) as session:
+        dataset = session.get(DataSet, dataset_id)
+        assert dataset is not None and dataset.storage_path is not None
+        folder = dataset_file_storage / dataset.storage_path
+
+    response = client.get(f"/v1/crud/datasets/{dataset_id}/files")
+
+    assert response.headers["etag"] == f'W/"{dataset.sha256}"'
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert sorted(archive.namelist()) == ["locations.parquet", "observations.parquet"]
+        for member in archive.namelist():
+            assert archive.read(member) == (folder / member).read_bytes()
+
+
+@pytest.mark.parametrize("outdated", [False, True])
+def test_a_download_the_client_already_has_answers_304(import_worker, clean_engine, outdated):
+    dataset_id = _upload(import_worker, DATASETS[0])
+    if outdated:
+        _set_data_sources(clean_engine, dataset_id, [DataSource(covariate="rainfall", data_element_id="de_rain")])
+    path = f"/v1/crud/datasets/{dataset_id}/files"
+    etag = client.get(path).headers["etag"]
+
+    for header in (etag, etag.removeprefix("W/"), f'"other", {etag}', "*"):
+        response = client.get(path, headers={"If-None-Match": header})
+        assert response.status_code == 304, header
+        assert response.content == b""
+        assert response.headers["etag"] == etag
+    assert client.get(path, headers={"If-None-Match": '"other"'}).status_code == 200
+
+
+def test_the_etag_changes_with_the_settings_in_the_download(import_worker, clean_engine):
+    dataset_id = _upload(import_worker, DATASETS[0])
+    path = f"/v1/crud/datasets/{dataset_id}/files"
+    etags = [client.get(path).headers["etag"]]
+    for element in ("de_rain", "de_rain_2"):
+        _set_data_sources(clean_engine, dataset_id, [DataSource(covariate="rainfall", data_element_id=element)])
+        response = client.get(path, headers={"If-None-Match": etags[-1]})
+        assert response.status_code == 200
+        etags.append(response.headers["etag"])
+
+    assert len(set(etags)) == 3
 
 
 def test_the_download_answers_410_when_the_locations_file_is_missing(import_worker, clean_engine, dataset_file_storage):

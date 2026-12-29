@@ -131,6 +131,12 @@ give the same dataset, as long as they are within the upload limits above. The d
 no such limits, so a larger dataset, such as one imported as JSON, downloads but is refused when
 uploaded. The locations file is GeoParquet.
 
+The two files are the stored ones, without changes. The exception is a dataset stored by an older
+version, whose file can lack settings such as the data sources: Chap adds them to the download.
+
+The answer has an `ETag`. Send it in the `If-None-Match` header of the next request. If the dataset
+has not changed, Chap answers 304 and sends no files.
+
 ```console
 curl -OJ "$CHAP_URL/v1/crud/datasets/42/files"
 unzip dataset_42_parquet.zip

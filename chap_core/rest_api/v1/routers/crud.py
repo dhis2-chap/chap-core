@@ -26,7 +26,19 @@ from typing import Annotated, Any, Final, Literal
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Path, Query, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    UploadFile,
+)
 from pandas.api.types import is_numeric_dtype
 from pydantic import ValidationError as PydanticValidationError
 from redis.exceptions import RedisError
@@ -1212,6 +1224,12 @@ def get_dataset_csv(dataset_id: Annotated[int, Path(alias="datasetId")], session
     )
 
 
+def _matches_etag(if_none_match: str | None, version: str) -> bool:
+    """Whether an ``If-None-Match`` header, ``*`` or a list of weak or strong tags, names ``version``."""
+    tags = [tag.strip().removeprefix("W/") for tag in (if_none_match or "").split(",")]
+    return "*" in tags or f'"{version}"' in tags
+
+
 @router.get(
     "/datasets/{datasetId}/files",
     dependencies=[require(Permission.EXPORT_DATASETS)],
@@ -1221,6 +1239,7 @@ def get_dataset_csv(dataset_id: Annotated[int, Path(alias="datasetId")], session
 def get_dataset_files(
     dataset_id: Annotated[int, Path(alias="datasetId")],
     file_format: Literal["parquet"] = Query("parquet", alias="format", description="Format of the files in the zip."),
+    if_none_match: str | None = Header(None, description="The `ETag` of a download the client already has."),
     session: Session = Depends(get_session),
 ) -> Response:
     """Download a dataset as ``dataset_{id}_parquet.zip``, holding ``observations.parquet`` and ``locations.parquet``.
@@ -1230,23 +1249,40 @@ def get_dataset_files(
     so the two files import back to the same dataset when they are within the upload's limits.
     The import refuses a dataset with no observations, and rejects locations without a polygon.
     404 if the dataset id is unknown.
+
+    The files are the stored ones, sent as they are. The answer has an ``ETag``; send it back in
+    ``If-None-Match`` to get 304 without the files when the dataset has not changed.
     """
     stored = session.get(DataSet, dataset_id)
     if stored is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
     manager = DataSetManager(session)
     observations, locations = manager.stored_files(dataset_id)
-    # A file stored by an older version does not have the data sources, which are kept on the dataset's row.
-    metadata = file_metadata_of(stored, manager.file_metadata(dataset_id))
+    stored_metadata = manager.file_metadata(dataset_id)
+    metadata = file_metadata_of(stored, stored_metadata)
+    # A file stored by an older version may lack settings that are on the dataset's row, such as the data sources.
+    outdated = metadata != stored_metadata
+    headers = {"Content-Disposition": f"attachment; filename=dataset_{dataset_id}_{file_format}.zip"}
+    if stored.sha256:
+        version = stored.sha256
+        if outdated:
+            version = hashlib.sha256(f"{version}{metadata.model_dump_json()}".encode()).hexdigest()
+        # Weak, because the zip around the same files can differ, for example in the times it records.
+        headers["ETag"] = f'W/"{version}"'
+        if _matches_etag(if_none_match, version):
+            return Response(status_code=304, headers={"ETag": headers["ETag"]})
     buffer = BytesIO()
     # The Parquet files are already compressed, so the zip only stores them.
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
-        archive.writestr(observations.name, observations_with_metadata(observations, metadata))
+        if outdated:
+            archive.writestr(observations.name, observations_with_metadata(observations, metadata))
+        else:
+            archive.write(observations, arcname=observations.name)
         archive.write(locations, arcname=locations.name)
     return Response(
         content=buffer.getvalue(),
         media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename=dataset_{dataset_id}_{file_format}.zip"},
+        headers=headers,
     )
 
 
