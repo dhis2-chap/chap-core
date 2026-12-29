@@ -7,7 +7,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from chap_core.database.database import SessionWrapper
 from chap_core.database.dataset_tables import (
@@ -34,6 +34,7 @@ from chap_core.rest_api.db_worker_functions import (
     run_prediction,
 )
 from chap_core.spatio_temporal_data.converters import observations_to_dataset
+from tests.dataset_rows import move_all
 from tests.integration.rest_api.db_endpoint_helpers import (
     await_result_id,
     check_all_regions_rejected_dry_run,
@@ -642,6 +643,23 @@ def test_get_dataset_df_unknown_id_returns_404(clean_engine, dependency_override
 def test_get_dataset_csv_unknown_id_returns_404(clean_engine, dependency_overrides):
     response = client.get("/v1/crud/datasets/999999/csv")
     assert response.status_code == 404, response.text
+
+
+def test_a_dataset_without_observations_reads_as_empty(clean_engine, dependency_overrides):
+    with Session(clean_engine) as session:
+        dataset = DataSet(name="empty", covariates=["disease_cases", "rainfall"])
+        session.add(dataset)
+        session.commit()
+        move_all(session)
+        url = f"/v1/crud/datasets/{dataset.id}"
+
+    responses = [client.get(url), client.get(f"{url}/df"), client.get(f"{url}/csv")]
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+    inspected, rows, csv = responses
+    assert inspected.json()["observations"] == []
+    assert rows.json() == []
+    assert csv.text.splitlines() == ["time_period,disease_cases,rainfall,parent,location"]
 
 
 def test_get_dataset_df_with_nans(override_session, seeded_session):

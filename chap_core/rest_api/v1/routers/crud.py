@@ -944,7 +944,6 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
     observations = DataSetManager(session).observations(dataset_id)
-    assert len(observations) > 0
     for obs in observations:
         obs.value = obs.value if obs.value is None or np.isfinite(obs.value) else None
     return DataSetWithObservations.model_validate(dataset.model_dump() | {"observations": observations})
@@ -1153,6 +1152,19 @@ def create_dataset_csv(
     return DataBaseResponse(id=dataset_id)
 
 
+def _dataset_frame(session: Session, dataset_id: int) -> pd.DataFrame:
+    """A dataset with one row per region and time period, the periods as text. No rows if it has no observations."""
+    dataset = session.get(DataSet, dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    manager = DataSetManager(session)
+    if manager.any_period(dataset_id) is None:
+        return pd.DataFrame(columns=["time_period", *dataset.covariates, "parent", "location"])
+    df = manager.to_dataset(dataset_id).to_pandas()
+    df["time_period"] = df["time_period"].astype(str)
+    return df
+
+
 @router.get(
     "/datasets/{datasetId}/df",
     dependencies=[require(Permission.EXPORT_DATASETS)],
@@ -1166,12 +1178,7 @@ def get_dataset_df(dataset_id: Annotated[int, Path(alias="datasetId")], session:
     consumer wants to drop the result into ``pd.DataFrame``. Non-finite values come
     through as JSON ``null``. 404 if the dataset id is unknown.
     """
-    if session.get(DataSet, dataset_id) is None:
-        raise HTTPException(status_code=404, detail="Dataset not found")
-    in_memory_dataset = DataSetManager(session).to_dataset(dataset_id)
-    df = in_memory_dataset.to_pandas()
-    # Convert time_period column to strings for proper serialization
-    df["time_period"] = df["time_period"].astype(str)
+    df = _dataset_frame(session, dataset_id)
     records = df.to_dict(orient="records")
     # NaN floats are not JSON-serialisable; surface them as JSON null instead.
     # Done after to_dict because reassigning None into a float column re-casts it to NaN.
@@ -1194,12 +1201,7 @@ def get_dataset_csv(dataset_id: Annotated[int, Path(alias="datasetId")], session
     Use this when a user wants to pull the imported data out for use in Excel, R,
     pandas, or any other offline tool. 404 if the dataset id is unknown.
     """
-    if session.get(DataSet, dataset_id) is None:
-        raise HTTPException(status_code=404, detail="Dataset not found")
-    in_memory_dataset = DataSetManager(session).to_dataset(dataset_id)
-    df = in_memory_dataset.to_pandas()
-    df["time_period"] = df["time_period"].astype(str)
-
+    df = _dataset_frame(session, dataset_id)
     csv_content = df.to_csv(index=False)
     return StreamingResponse(
         iter([csv_content]),
