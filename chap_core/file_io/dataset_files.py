@@ -26,7 +26,7 @@ from shapely.errors import GEOSException
 from shapely.geometry import shape
 
 from chap_core.api_types import FeatureCollectionModel
-from chap_core.database.dataset_tables import MaskedRange
+from chap_core.database.dataset_tables import DataSource, MaskedRange
 from chap_core.spatio_temporal_data.temporal_dataclass import DataSet
 
 SPEC_VERSION = "1"
@@ -87,15 +87,31 @@ class DatasetFileMetadata(BaseModel):
     provenance: dict[str, Any] = Field(default_factory=dict)
 
 
-def read_metadata(schema_metadata: dict[bytes, bytes] | None) -> DatasetFileMetadata:
-    """Read the ``chap.*`` keys; a file without them gets the defaults. Other keys are left alone."""
+def columns_with_data_sources(
+    columns: dict[str, ColumnInfo], data_sources: list[DataSource] | None
+) -> dict[str, ColumnInfo]:
+    """``columns`` with the DHIS2 data element of each one taken from ``data_sources`` and from nowhere else."""
+    elements = {source.covariate: source.data_element_id for source in data_sources or []}
+    return {
+        name: columns.get(name, ColumnInfo()).model_copy(update={"dhis2_data_element": elements.get(name)})
+        for name in [*columns, *(name for name in elements if name not in columns)]
+    }
+
+
+def read_metadata(
+    schema_metadata: dict[bytes, bytes] | None, max_bytes: int | None = MAX_METADATA_BYTES
+) -> DatasetFileMetadata:
+    """Read the ``chap.*`` keys; a file without them gets the defaults. Other keys are left alone.
+
+    ``max_bytes`` limits each key. Pass ``None`` for a file Chap wrote itself.
+    """
     raw = {}
     for key, value in (schema_metadata or {}).items():
         if not key.startswith(b"chap."):
             continue
         name = key.decode(errors="replace")
-        if len(value) > MAX_METADATA_BYTES:
-            raise DatasetFileError(f"{name} is larger than {MAX_METADATA_BYTES} bytes")
+        if max_bytes is not None and len(value) > max_bytes:
+            raise DatasetFileError(f"{name} is larger than {max_bytes} bytes")
         try:
             raw[name] = value.decode()
         except UnicodeDecodeError as e:
@@ -104,13 +120,23 @@ def read_metadata(schema_metadata: dict[bytes, bytes] | None) -> DatasetFileMeta
     if version is not None and version != SPEC_VERSION:
         raise DatasetFileError(f"{KEY_SPEC_VERSION} is {version!r}; this Chap reads version {SPEC_VERSION!r}")
     try:
-        return DatasetFileMetadata(
+        metadata = DatasetFileMetadata(
             dataset=json.loads(raw.get(KEY_DATASET, "{}")),
             columns=json.loads(raw.get(KEY_COLUMNS, "{}")),
             provenance=json.loads(raw.get(KEY_PROVENANCE, "{}")),
         )
-    except (json.JSONDecodeError, PydanticValidationError) as e:
+        # The metadata is stored and returned as JSON, so refuse what Python reads but cannot write back:
+        # NaN and infinity, lone surrogates, and very deep nesting.
+        metadata.model_dump_json()
+        json.dumps(metadata.provenance, allow_nan=False)
+    except (ValueError, RecursionError) as e:
         raise DatasetFileError(f"Invalid chap.* metadata: {e}") from e
+    return metadata
+
+
+def _compact_json(value: Any) -> str:
+    """JSON without spaces or escaped letters, so a key read within the size limit is also written within it."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def metadata_keys(metadata: DatasetFileMetadata) -> dict[bytes, bytes]:
@@ -118,8 +144,10 @@ def metadata_keys(metadata: DatasetFileMetadata) -> dict[bytes, bytes]:
     keys = {
         KEY_SPEC_VERSION: SPEC_VERSION,
         KEY_DATASET: metadata.dataset.model_dump_json(),
-        KEY_COLUMNS: json.dumps({name: info.model_dump(exclude_none=True) for name, info in metadata.columns.items()}),
-        KEY_PROVENANCE: json.dumps(metadata.provenance),
+        KEY_COLUMNS: _compact_json(
+            {name: info.model_dump(exclude_none=True) for name, info in metadata.columns.items()}
+        ),
+        KEY_PROVENANCE: _compact_json(metadata.provenance),
     }
     return {key.encode(): value.encode() for key, value in keys.items()}
 

@@ -244,7 +244,7 @@ def edit_stored_dataset():
 
     from chap_core.database import dataset_store
     from chap_core.database.dataset_tables import DataSet as DataSetRow
-    from chap_core.file_io.dataset_files import DatasetInfo
+    from chap_core.file_io.dataset_files import DatasetFileMetadata, DatasetInfo
 
     def edit_dataset(session, dataset_id, edit):
         dataset = session.get(DataSetRow, dataset_id)
@@ -256,9 +256,8 @@ def edit_stored_dataset():
             from chap_core.api_types import FeatureCollectionModel
 
             polygons = FeatureCollectionModel.model_validate_json(dataset.geojson)
-        stored = dataset_store.write_frame_folder(
-            edit(frame), polygons, DatasetInfo(name=dataset.name, target_column=dataset.target_column)
-        )
+        info = DatasetInfo(name=dataset.name, target_column=dataset.target_column)
+        stored = dataset_store.write_frame_folder(edit(frame), polygons, DatasetFileMetadata(dataset=info))
         dataset.storage_path, dataset.sha256 = stored.storage_path, stored.sha256
         session.add(dataset)
         session.commit()

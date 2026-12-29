@@ -102,7 +102,8 @@ def test_an_upload_lands_in_its_own_folder_as_uploaded(import_worker, clean_engi
         uploaded.loc[inside, "disease_cases"] = np.nan
     pd.testing.assert_frame_equal(stored, uploaded[stored.columns], check_dtype=False)
     stored_metadata = read_metadata(pq.read_schema(folder / "observations.parquet").metadata)
-    assert stored_metadata.dataset == uploaded_metadata.dataset
+    assert stored_metadata == uploaded_metadata
+    assert stored_metadata.provenance["license"] == "CC0-1.0"
     stored_locations = pq.read_table(folder / "locations.parquet").column("location").to_pylist()
     assert sorted(stored_locations) == sorted(set(uploaded["location"]))
 
@@ -134,6 +135,7 @@ def test_the_api_answers_the_same_for_an_upload_moved_from_rows(import_worker, c
 
     expected = json.loads((SAMPLES / name / "expected.json").read_text())
     dataset = client.get(f"/v1/crud/datasets/{files_id}").json()
+    assert dataset["provenance"] == {"from": "chap-test-data", "license": "CC0-1.0", "note": "synthetic"}
     assert len(dataset["observations"]) == expected["values"]
     assert len(dataset["orgUnits"]) == expected["importedCount"]
 
@@ -151,7 +153,8 @@ def test_the_api_answers_the_same_for_an_upload_moved_from_rows(import_worker, c
         else:
             body_moved, body_files = moved.json(), from_files.json()
             if isinstance(body_moved, dict):
-                for key in ("id", "created"):
+                # Observation rows have no place for the provenance.
+                for key in ("id", "created", "provenance"):
                     body_moved.pop(key, None)
                     body_files.pop(key, None)
             assert body_files == body_moved, path
@@ -190,7 +193,12 @@ def test_the_download_holds_the_settings_and_the_data_sources(import_worker, cle
     uploaded = read_metadata(pq.read_schema(SAMPLES / "07-masked-ranges" / "observations.parquet").metadata)
     assert uploaded.dataset.masked_ranges
     assert metadata.dataset == uploaded.dataset
-    assert {name: column.dhis2_data_element for name, column in metadata.columns.items()} == {"rainfall": "de_rain"}
+    assert metadata.provenance == uploaded.provenance
+    # The dataset's row decides the data sources; the other column details are only in the file.
+    elements = {name: column.dhis2_data_element for name, column in metadata.columns.items()}
+    assert elements == {"disease_cases": None, "population": None, "rainfall": "de_rain", "mean_temperature": None}
+    assert metadata.columns["rainfall"].unit == "mm"
+    assert metadata.columns["rainfall"].source == "ERA5-Land"
 
 
 def test_the_download_answers_410_when_the_locations_file_is_missing(import_worker, clean_engine, dataset_file_storage):

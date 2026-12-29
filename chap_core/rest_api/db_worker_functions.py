@@ -28,6 +28,7 @@ from chap_core.database.model_templates_and_config_tables import ConfiguredModel
 from chap_core.database.settings import SettingsManager
 from chap_core.database.tables import BacktestSpecification, PredictionSetup
 from chap_core.datatypes import HealthPopulationData, create_tsdataclass
+from chap_core.file_io.dataset_files import DatasetFileMetadata
 from chap_core.hpo.factory import create_hpo_estimator  # should be moved to hpo package
 from chap_core.log_config import get_status_logger
 from chap_core.models.builtin import BaselineNotApplicable
@@ -452,6 +453,7 @@ def harmonize_and_add_dataset(
     data_sources: list[DataSource] | None = None,
     masked_ranges: list[MaskedRange] | None = None,
     target_column: str = "disease_cases",
+    file_metadata: DatasetFileMetadata | None = None,
 ) -> int:
     status_logger.info(f"Processing and adding dataset '{name}' of type '{ds_type}'")
     provided_dataclass = create_tsdataclass(provided_field_names)
@@ -464,7 +466,11 @@ def harmonize_and_add_dataset(
         target_column=target_column,
     )
     db_id: int = DataSetManager(session.session).save_dataset(
-        info, dataset_obj, polygons=dataset_obj.polygons.model_dump_json(), created_manually=True
+        info,
+        dataset_obj,
+        polygons=dataset_obj.polygons.model_dump_json(),
+        created_manually=True,
+        file_metadata=file_metadata,
     )
     status_logger.info(f"Dataset '{name}' added successfully with ID {db_id}")
     return db_id

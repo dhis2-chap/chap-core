@@ -30,7 +30,6 @@ from chap_core.api_types import FeatureCollectionModel
 from chap_core.file_io.dataset_files import (
     SPEC_VERSION,
     DatasetFileMetadata,
-    DatasetInfo,
     observations_frame,
     write_frame_files,
 )
@@ -112,13 +111,15 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_dataset_folder(dataset: _DataSet, polygons: FeatureCollectionModel | None, info: DatasetInfo) -> StoredFiles:
+def write_dataset_folder(
+    dataset: _DataSet, polygons: FeatureCollectionModel | None, metadata: DatasetFileMetadata
+) -> StoredFiles:
     """Write a dataset's files into a new folder and return what its row records."""
-    return write_frame_folder(observations_frame(dataset), polygons, info)
+    return write_frame_folder(observations_frame(dataset), polygons, metadata)
 
 
 def write_frame_folder(
-    observations: pd.DataFrame, polygons: FeatureCollectionModel | None, info: DatasetInfo
+    observations: pd.DataFrame, polygons: FeatureCollectionModel | None, metadata: DatasetFileMetadata
 ) -> StoredFiles:
     """Write a new dataset folder from wide observations and return what its row records.
 
@@ -129,11 +130,11 @@ def write_frame_folder(
     key = uuid.uuid4().hex
     temporary = root / f"{TEMPORARY_PREFIX}{key}"
     try:
-        paths = write_frame_files(observations, temporary, DatasetFileMetadata(dataset=info), polygons=polygons)
+        paths = write_frame_files(observations, temporary, metadata, polygons=polygons)
         files = {path.name: {"sha256": _sha256(path), "rows": pq.ParquetFile(path).metadata.num_rows} for path in paths}
         manifest = {
             "spec_version": SPEC_VERSION,
-            "name": info.name,
+            "name": metadata.dataset.name,
             # With its offset, as the API writes times, so a reader never has to guess the zone.
             "created": datetime.datetime.now(datetime.UTC).isoformat(),
             "files": files,

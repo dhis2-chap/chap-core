@@ -22,7 +22,7 @@ from chap_core.assessment.target_mask import (
 )
 from chap_core.database.base_tables import utc_now
 from chap_core.datatypes import FullData, create_tsdataclass
-from chap_core.file_io.dataset_files import DatasetInfo
+from chap_core.file_io.dataset_files import DatasetFileMetadata, DatasetInfo, columns_with_data_sources
 from chap_core.geometry import Polygons
 from chap_core.time_period import Month, TimePeriod, Week
 
@@ -93,6 +93,21 @@ def _observations_path(dataset_id: int, storage_path: str | None) -> Path:
     return path
 
 
+def file_metadata_of(dataset: DataSetInfo, metadata: DatasetFileMetadata) -> DatasetFileMetadata:
+    """The metadata a dataset's file must carry: the settings on its row, and the rest from ``metadata``.
+
+    The row holds the name, target column, masked ranges and data sources. The other column details and
+    the provenance are only in the file.
+    """
+    return DatasetFileMetadata(
+        dataset=DatasetInfo(
+            name=dataset.name, target_column=dataset.target_column, masked_ranges=dataset.masked_ranges or []
+        ),
+        columns=columns_with_data_sources(metadata.columns, dataset.data_sources),
+        provenance=metadata.provenance,
+    )
+
+
 class DataSetInUseError(Exception):
     """Raised when deleting a dataset that a backtest or a prediction still points at."""
 
@@ -113,12 +128,18 @@ class DataSetManager(DbManager[DataSet]):
         return self.save_dataset(DataSetCreateInfo(name=name), dataset, features, created_manually=True)
 
     def save_dataset(
-        self, dataset_info: DataSetCreateInfo, orig_dataset: _DataSet, polygons, created_manually: bool = False
+        self,
+        dataset_info: DataSetCreateInfo,
+        orig_dataset: _DataSet,
+        polygons,
+        created_manually: bool = False,
+        file_metadata: DatasetFileMetadata | None = None,
     ):
         """
         Add a dataset to the database. The dataset is provided as a spatio-temporal dataclass.
         The polygons should be provided as a geojson feature collection.
         The dataset_info should contain information about the dataset, such as its name and data sources.
+        The file_metadata is that of an uploaded file; its column details and provenance are kept in the stored file.
         The function sets some derived fields in the dataset_info, such as the first and last time period and the covariates.
         The function returns the id of the newly created dataset.
         """
@@ -153,9 +174,11 @@ class DataSetManager(DbManager[DataSet]):
             created_manually=created_manually,
             **dataset_info.model_dump(),
         )
-        return self._save_as_files(full_info, orig_dataset, polygons)
+        return self._save_as_files(full_info, orig_dataset, polygons, file_metadata or DatasetFileMetadata())
 
-    def _save_as_files(self, full_info: DataSetInfo, orig_dataset: _DataSet, polygons: str | None) -> int:
+    def _save_as_files(
+        self, full_info: DataSetInfo, orig_dataset: _DataSet, polygons: str | None, file_metadata: DatasetFileMetadata
+    ) -> int:
         """Write the dataset's folder, then commit the row that points at it.
 
         A failure before the commit removes the folder again. A failed commit keeps it, since the
@@ -164,11 +187,7 @@ class DataSetManager(DbManager[DataSet]):
         stored = dataset_store.write_dataset_folder(
             orig_dataset,
             FeatureCollectionModel.model_validate_json(polygons) if polygons else None,
-            DatasetInfo(
-                name=full_info.name,
-                target_column=full_info.target_column,
-                masked_ranges=full_info.masked_ranges or [],
-            ),
+            file_metadata_of(full_info, file_metadata),
         )
         try:
             dataset = DataSet(
@@ -204,6 +223,15 @@ class DataSetManager(DbManager[DataSet]):
         if found is None:
             return None
         return _observations_path(dataset_id, found[1])
+
+    def file_metadata(self, dataset_id: int) -> DatasetFileMetadata:
+        """The metadata in a stored dataset's observations file; the defaults for an unknown dataset.
+
+        Raises:
+            DataSetFilesMissingError: the dataset is known but its file is missing.
+        """
+        path = self._observations_file(dataset_id)
+        return dataset_file_reader.file_metadata(path) if path else DatasetFileMetadata()
 
     def stored_files(self, dataset_id: int) -> tuple[Path, Path]:
         """The observations and the locations file of a stored dataset.

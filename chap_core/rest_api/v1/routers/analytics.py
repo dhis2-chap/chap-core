@@ -50,6 +50,7 @@ from chap_core.database.tables import (
     is_not_baseline_backtest,
 )
 from chap_core.datatypes import create_tsdataclass
+from chap_core.file_io.dataset_files import DatasetFileMetadata
 from chap_core.hpo.search_space import search_space_errors, search_space_from_config
 from chap_core.i18n import gettext
 from chap_core.rest_api.authorization import ensure, require
@@ -131,11 +132,17 @@ def make_dataset(
     return import_dataset(request, original_request, dry_run)
 
 
-def import_dataset(request: DatasetMakeRequest, original_request: dict, dry_run: bool) -> ImportSummaryResponse:
+def import_dataset(
+    request: DatasetMakeRequest,
+    original_request: dict,
+    dry_run: bool,
+    file_metadata: DatasetFileMetadata | None = None,
+) -> ImportSummaryResponse:
     """Validate the observations and polygons, then queue the import unless this is a dry run.
 
     Shared by make-dataset and the file upload, so both validate, reject and store the same way.
     ``original_request`` is what the job keeps as its request, so it must not hold more than the caller sent.
+    ``file_metadata`` is that of an uploaded file, for the details that ``request`` has no field for.
     """
     feature_names, provided_data, rejections = _read_and_validate_dataset(request, dry_run)
     check_masked_ranges_match(request.masked_ranges, provided_data, request.target_column)
@@ -153,6 +160,7 @@ def import_dataset(request: DatasetMakeRequest, original_request: dict, dry_run:
         data_sources=request.data_sources,
         masked_ranges=request.masked_ranges,
         target_column=request.target_column,
+        file_metadata=file_metadata,
         **{
             JOB_REQUEST_KW: original_request,
             JOB_TYPE_KW: JobType.DATASET,

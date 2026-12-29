@@ -24,7 +24,10 @@ Parquet files carry key-value metadata. Chap reads these keys from the observati
 | `chap.provenance` | JSON: where the data came from, its license, when it was retrieved |
 
 All keys are optional. Without a name, the uploaded file's name is used. `dhis2_data_element`
-becomes the dataset's data source for that column. `chap.provenance` is checked but not stored yet.
+becomes the dataset's data source for that column. Chap keeps the other column details and
+`chap.provenance` in the stored dataset. `GET /v1/crud/datasets/{datasetId}` returns the provenance
+as `provenance`, and a download holds both. `chap.provenance` must be a JSON object. Chap refuses
+values that are not valid JSON, such as `NaN`, and lists or objects nested more than about 250 levels deep.
 
 The keys are file-level Parquet metadata, so write them with a library that keeps it, such as
 pyarrow; pandas drops Parquet metadata when it reads or writes a file.
@@ -122,8 +125,8 @@ The upload also works through a DHIS2 route. DHIS2 2.42.3 and later forward each
 
 `GET /v1/crud/datasets/{datasetId}/files` downloads a stored dataset as one zip,
 `dataset_{datasetId}_parquet.zip`, holding `observations.parquet` and `locations.parquet`.
-The observations file carries the dataset's name, target column, masked ranges and data sources
-in its `chap.*` metadata, so the two files upload again with `POST /v1/crud/datasets/files` and
+The observations file carries the dataset's name, target column, masked ranges, data sources,
+column details and provenance in its `chap.*` metadata, so the two files upload again with `POST /v1/crud/datasets/files` and
 give the same dataset, as long as they are within the upload limits above. The download itself has
 no such limits, so a larger dataset, such as one imported as JSON, downloads but is refused when
 uploaded. The locations file is GeoParquet.

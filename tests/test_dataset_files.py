@@ -15,7 +15,9 @@ from chap_core.file_io.dataset_files import (
     DatasetFileError,
     DatasetFileMetadata,
     DatasetInfo,
+    metadata_keys,
     read_locations,
+    read_metadata,
     read_observations,
     write_dataset_files,
 )
@@ -59,6 +61,15 @@ def test_dataset_files_round_trip(data_path, tmp_path):
         assert feature.geometry.type == source.geometry.type
 
 
+def test_metadata_read_within_the_size_limit_is_written_within_it(observations_frame):
+    provenance = {"note": "\u0e81" * 21_000, "years": [1] * 200}
+    raw = json.dumps(provenance, ensure_ascii=False, separators=(",", ":")).encode()
+    _, metadata = read_observations(_parquet_bytes(observations_frame, {b"chap.provenance": raw}))
+
+    assert metadata.provenance == provenance
+    assert read_metadata(metadata_keys(metadata)) == metadata
+
+
 def test_read_observations_reads_nulls_as_missing(observations_frame):
     read, metadata = read_observations(_parquet_bytes(observations_frame))
     assert np.isnan(read["disease_cases"].iloc[1])
@@ -84,6 +95,11 @@ def test_read_locations_accepts_geojson(data_path):
         (None, {b"chap.dataset": json.dumps({"masked_ranges": "all"}).encode()}, "Invalid chap.\\* metadata"),
         (None, {b"chap.dataset": b"\xff"}, "chap.dataset is not UTF-8 text"),
         (None, {b"chap.provenance": json.dumps({"note": "x" * 70_000}).encode()}, "chap.provenance is larger"),
+        (None, {b"chap.provenance": b'{"note": NaN}'}, "Invalid chap.\\* metadata"),
+        (None, {b"chap.provenance": b'{"note": 1e999}'}, "Invalid chap.\\* metadata"),
+        (None, {b"chap.provenance": b'{"note": "\\ud800"}'}, "Invalid chap.\\* metadata"),
+        (None, {b"chap.provenance": b'{"note": ' + b"[" * 300 + b"]" * 300 + b"}"}, "Invalid chap.\\* metadata"),
+        (None, {b"chap.provenance": b'{"note": ' + b"[" * 30_000 + b"]" * 30_000 + b"}"}, "Invalid chap.\\* metadata"),
     ],
 )
 def test_read_observations_rejects(observations_frame, change, metadata, message):

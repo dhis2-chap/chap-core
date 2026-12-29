@@ -46,7 +46,7 @@ from chap_core.assessment.weather_providers import resolve_weather_provider
 from chap_core.auth.permissions import Permission
 from chap_core.data import DataSet as InMemoryDataSet
 from chap_core.database.database import SessionWrapper
-from chap_core.database.dataset_manager import DataSetInUseError, DataSetManager
+from chap_core.database.dataset_manager import DataSetInUseError, DataSetManager, file_metadata_of
 from chap_core.database.dataset_tables import (
     DataSet,
     DataSetCreateInfo,
@@ -84,10 +84,7 @@ from chap_core.exceptions import BaselineTemplateConflict, ModelTemplateRevision
 from chap_core.file_io.dataset_files import (
     MAX_FILE_BYTES,
     MAX_UPLOAD_BYTES,
-    ColumnInfo,
     DatasetFileError,
-    DatasetFileMetadata,
-    DatasetInfo,
     observations_with_metadata,
     read_locations,
     read_observations,
@@ -937,16 +934,21 @@ def get_dataset(dataset_id: Annotated[int, Path(alias="datasetId")], session: Se
     """Load a dataset together with every observation it contains, so you can audit what was imported or re-export it.
 
     NaN/inf values are coerced to JSON ``null`` so the response is always parseable.
+    ``provenance`` is what an uploaded file said about where the data came from, and empty otherwise.
     Heavier than the listing — for casual browsing, prefer ``/datasets``. 404 if the id
     is unknown.
     """
     dataset = session.get(DataSet, dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    observations = DataSetManager(session).observations(dataset_id)
+    manager = DataSetManager(session)
+    observations = manager.observations(dataset_id)
     for obs in observations:
         obs.value = obs.value if obs.value is None or np.isfinite(obs.value) else None
-    return DataSetWithObservations.model_validate(dataset.model_dump() | {"observations": observations})
+    provenance = manager.file_metadata(dataset_id).provenance
+    return DataSetWithObservations.model_validate(
+        dataset.model_dump() | {"observations": observations, "provenance": provenance}
+    )
 
 
 @router.post(
@@ -1014,8 +1016,8 @@ async def create_dataset_from_files(
     file has one row (or feature) per location, keyed by ``location``.
 
     Dataset settings come from the observations file's ``chap.*`` Parquet metadata: the name,
-    target column (default ``disease_cases``), masked ranges, and a DHIS2 data element per column.
-    Without a name, the file name is used. Validation, the rejection summary, ``dryRun`` and the
+    target column (default ``disease_cases``), masked ranges, a DHIS2 data element per column, and
+    the provenance. Without a name, the file name is used. Validation, the rejection summary, ``dryRun`` and the
     queued import work as in ``POST /v1/analytics/make-dataset``.
     """
     uploads = await _read_dataset_file_parts(request)
@@ -1110,7 +1112,7 @@ def _import_dataset_files(uploads: dict[str, tuple[str, bytes]], dry_run: bool) 
     original_request = files | {
         "metadata": {"dataset": metadata.dataset.model_dump(mode="json"), "columns": sorted(metadata.columns)}
     }
-    return import_dataset(make_request, original_request, dry_run)
+    return import_dataset(make_request, original_request, dry_run, metadata)
 
 
 @router.post(
@@ -1224,7 +1226,7 @@ def get_dataset_files(
     """Download a dataset as ``dataset_{id}_parquet.zip``, holding ``observations.parquet`` and ``locations.parquet``.
 
     The files are in the format ``POST /v1/crud/datasets/files`` imports, with the dataset's name,
-    target column, masked ranges and data sources in the observations file's ``chap.*`` metadata,
+    target column, masked ranges, data sources and provenance in the observations file's ``chap.*`` metadata,
     so the two files import back to the same dataset when they are within the upload's limits.
     The import refuses a dataset with no observations, and rejects locations without a polygon.
     404 if the dataset id is unknown.
@@ -1232,17 +1234,10 @@ def get_dataset_files(
     stored = session.get(DataSet, dataset_id)
     if stored is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    observations, locations = DataSetManager(session).stored_files(dataset_id)
-    # The stored file does not have the data sources, which are kept on the dataset's row.
-    metadata = DatasetFileMetadata(
-        dataset=DatasetInfo(
-            name=stored.name, target_column=stored.target_column, masked_ranges=stored.masked_ranges or []
-        ),
-        columns={
-            source.covariate: ColumnInfo(dhis2_data_element=source.data_element_id)
-            for source in stored.data_sources or []
-        },
-    )
+    manager = DataSetManager(session)
+    observations, locations = manager.stored_files(dataset_id)
+    # A file stored by an older version does not have the data sources, which are kept on the dataset's row.
+    metadata = file_metadata_of(stored, manager.file_metadata(dataset_id))
     buffer = BytesIO()
     # The Parquet files are already compressed, so the zip only stores them.
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:

@@ -1,4 +1,5 @@
 import itertools
+from typing import Any
 
 from geojson_pydantic import (
     Feature,
@@ -268,4 +269,8 @@ class DataSetWithObservations(DataSetBase):
 
     id: int = Field(description="Primary key of the dataset.")
     observations: list[ObservationBase] = Field(description="Every observation belonging to this dataset.")
+    provenance: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Where the data came from, as given in the `chap.provenance` metadata of an uploaded file.",
+    )
     created: UtcDatetime | None = Field(description="Server-side timestamp when the dataset was registered.")
